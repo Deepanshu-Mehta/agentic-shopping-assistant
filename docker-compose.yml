@@ -1,0 +1,34 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: ai-eng-api
+    ports:
+      - "8000:8000"                 # local:container, same port
+    env_file:
+      - .env
+    volumes:
+      - ./apps/api:/app/apps/api    # bind mount: uvicorn --reload picks up edits
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  ui:
+    build:
+      context: .
+      dockerfile: apps/ui/Dockerfile
+    container_name: ai-eng-ui
+    ports:
+      - "8501:8501"                 # local:container, same port
+    environment:
+      API_URL: http://api:8000      # service name on the compose network
+    volumes:
+      - ./apps/ui:/app/apps/ui      # bind mount: Streamlit reruns on save
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
