@@ -113,6 +113,24 @@ Define the helper functions before calling `rag_pipeline`, and don't reuse a fun
 Known limitation: most items have an empty `description`, so embeddings and prompts are better built from
 `title` + `features` + `description`.
 
+## Tracing and evals (LangSmith)
+
+The RAG pipeline is traced with [LangSmith](https://smith.langchain.com). Each `/rag/chat` call is one trace
+(`rag_pipeline`) with a step per stage: embedding, retrieval, prompt, generation. Traces carry the embedding
+model and vector size, Gemini token usage, and the same `request_id` that appears in the logs and the response.
+
+Set these in `.env` (a Tracing Only key is enough to send traces):
+
+```
+LANGSMITH_API_KEY=...
+LANGSMITH_TRACING=true
+LANGSMITH_PROJECT=ai-eng
+```
+
+`rag_pipeline` returns `question`, `answer`, `retrieved_context_ids`, `retrieved_context`,
+`retrieved_context_ratings` and `similarity_scores`, so evals can score retrieval and answers from the trace
+output. The HTTP API still returns only `request_id` and `answer`.
+
 ## API
 
 | Method | Path      | Description                    |

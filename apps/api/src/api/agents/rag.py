@@ -1,9 +1,17 @@
 from google import genai
+from langsmith import traceable
+from langsmith.run_helpers import get_current_run_tree
 from qdrant_client import QdrantClient
 
 from api.core.config import config
 
 
+@traceable(
+    run_type="embedding",
+    name="create_embeddings",
+    # log the vector size, not 3072 floats, on every call
+    process_outputs=lambda vector: {"embedding_dim": len(vector)},
+)
 def create_embeddings(data, model=config.EMBEDDING_MODEL):
     client = genai.Client(api_key=config.GEMINI_API_KEY)
 
@@ -11,9 +19,27 @@ def create_embeddings(data, model=config.EMBEDDING_MODEL):
         model=model,
         contents=data,
     )
-    return response.embeddings[0].values
+    values = response.embeddings[0].values
+
+    # record which model / vector size was actually used in the trace
+    run = get_current_run_tree()
+    if run:
+        run.add_metadata(
+            {
+                "ls_provider": "google_genai",
+                "ls_model_name": model,
+                "embedding_dim": len(values),
+            }
+        )
+    return values
 
 
+@traceable(
+    run_type="retriever",
+    name="retrieve_data",
+    # the Qdrant client object is not useful in a trace
+    process_inputs=lambda inputs: {k: v for k, v in inputs.items() if k != "qdrant_client"},
+)
 def retrieve_data(query, qdrant_client, k=5):
     query_embedding = create_embeddings(query)
     results = qdrant_client.query_points(
@@ -41,6 +67,7 @@ def retrieve_data(query, qdrant_client, k=5):
     }
 
 
+@traceable(run_type="parser", name="process_context")
 def process_context(context):
     formatted_context = ""
     for id, chunk, rating in zip(
@@ -52,6 +79,7 @@ def process_context(context):
     return formatted_context
 
 
+@traceable(run_type="prompt", name="build_prompt")
 def build_prompt(preprocessed_context, question):
     prompt = f"""
 You are a shopping assistant that can answer questions about the products in stock.
@@ -71,23 +99,50 @@ Question:
     return prompt
 
 
+@traceable(
+    run_type="llm",
+    name="generate_ans",
+    metadata={"ls_provider": "google_genai", "ls_model_name": config.GENERATION_MODEL},
+)
 def generate_ans(prompt):
     client = genai.Client(api_key=config.GEMINI_API_KEY)
     response = client.models.generate_content(
         model=config.GENERATION_MODEL,
         contents=prompt,
     )
+
+    # token usage shows up in LangSmith's tokens / cost columns
+    usage = response.usage_metadata
+    run = get_current_run_tree()
+    if run and usage:
+        thoughts = usage.thoughts_token_count or 0
+        run.set(
+            usage_metadata={
+                "input_tokens": usage.prompt_token_count or 0,
+                "output_tokens": (usage.candidates_token_count or 0) + thoughts,
+                "total_tokens": usage.total_token_count or 0,
+                "output_token_details": {"reasoning": thoughts},
+            }
+        )
     return response.text or ""
 
 
+@traceable(run_type="chain", name="rag_pipeline")
 def rag_pipeline(question, top_k=5):
     qdrant_client = QdrantClient(config.QDRANT_URL)
 
     retrieved_context = retrieve_data(question, qdrant_client, top_k)
-    if not retrieved_context["retrieved_context_ids"]:
-        return "I couldn't find any matching products."
 
-    prompt = build_prompt(process_context(retrieved_context), question)
-    response = generate_ans(prompt)
+    if retrieved_context["retrieved_context_ids"]:
+        prompt = build_prompt(process_context(retrieved_context), question)
+        answer = generate_ans(prompt)
+    else:
+        answer = "I couldn't find any matching products."
 
-    return response
+    # full result (also the LangSmith trace output) so evals can score
+    # retrieval and answer quality; the API only exposes "answer"
+    return {
+        "question": question,
+        "answer": answer,
+        **retrieved_context,
+    }

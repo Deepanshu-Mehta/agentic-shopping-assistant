@@ -14,10 +14,15 @@ rag_router = APIRouter(prefix="/rag", tags=["rag"])
 @rag_router.post("/chat")
 def rag(request: Request, payload: RagRequest) -> RagResponse:
     try:
-        answer = rag_pipeline(payload.question, payload.top_k)
+        result = rag_pipeline(
+            payload.question,
+            payload.top_k,
+            # link the trace to the request ID in the logs / response
+            langsmith_extra={"metadata": {"request_id": request.state.request_id}},
+        )
     except MissingAPIKeyError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.exception("RAG pipeline failed")
         raise HTTPException(status_code=502, detail=f"RAG error: {e}")
-    return RagResponse(request_id=request.state.request_id, answer=answer)
+    return RagResponse(request_id=request.state.request_id, answer=result["answer"])

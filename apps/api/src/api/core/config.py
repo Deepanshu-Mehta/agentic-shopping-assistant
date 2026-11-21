@@ -1,4 +1,8 @@
+from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# LangSmith reads LANGSMITH_* straight from os.environ, so export .env for local runs
+load_dotenv()
 
 
 class Config(BaseSettings):
