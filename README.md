@@ -19,7 +19,10 @@ apps/
   ui/    Streamlit chat UI (talks to the API over HTTP)
 notebooks/
   pre/            LLM API experiments
-  week1-RAG/      dataset exploration and embedding / Qdrant preprocessing
+  week1-RAG/
+    01-explore-amazon-dataset.ipynb  explore and sample the Electronics data
+    02-RAG_Preprocessing_Amazon.ipynb  embed items (Gemini) and load them into Qdrant
+    03-RAG_pipeline.ipynb  retrieve -> build prompt -> generate answer
 data/             datasets (git-ignored, see "Dataset")
 qdrant_storage/   Qdrant data (git-ignored, created on first run)
 docker-compose.yml, Makefile
@@ -80,6 +83,23 @@ make logs-qdrant
 
 From a notebook on your machine use `http://localhost:6333`; from another container use
 `http://qdrant:6333`. Embeddings come from `gemini-embedding-001` (needs `GEMINI_API_KEY`).
+
+## RAG pipeline
+
+`notebooks/week1-RAG/03-RAG_pipeline.ipynb` answers questions about the product catalog:
+
+1. **Retrieve:** embed the question with `gemini-embedding-001` and fetch the top-k similar items from Qdrant
+   (collection `Amazon_items_collection-00`, cosine distance, 3072 dimensions).
+2. **Build prompt:** format the retrieved items (ID, rating, description) and the question into a
+   shopping-assistant prompt that answers from the retrieved products only.
+3. **Generate:** send the prompt to `gemini-3.5-flash`.
+
+Run order: start Qdrant (`make qdrant`), run notebook 02 to embed and upsert the items, then notebook 03.
+Define the helper functions before calling `rag_pipeline`, and don't reuse a function's name for its result
+(for example `retrieve_data = retrieve_data(...)` replaces the function).
+
+Known limitation: most items have an empty `description`, so embeddings and prompts are better built from
+`title` + `features` + `description`.
 
 ## API
 
