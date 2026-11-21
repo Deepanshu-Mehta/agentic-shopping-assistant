@@ -3,6 +3,9 @@
 A small multi-provider LLM chat app, split into a FastAPI backend and a Streamlit UI.
 Supports OpenAI, Groq and Google Gemini behind one `/chat` endpoint.
 
+It is also the groundwork for a RAG pipeline over the Amazon Reviews 2023 Electronics dataset:
+Gemini embeddings stored in a local Qdrant vector database.
+
 ## Structure
 
 ```
@@ -14,7 +17,11 @@ apps/
       schemas.py  request/response models
       core/config.py  settings loaded from env / .env
   ui/    Streamlit chat UI (talks to the API over HTTP)
-notebooks/        API experiments
+notebooks/
+  pre/            LLM API experiments
+  week1-RAG/      dataset exploration and embedding / Qdrant preprocessing
+data/             datasets (git-ignored, see "Dataset")
+qdrant_storage/   Qdrant data (git-ignored, created on first run)
 docker-compose.yml, Makefile
 ```
 
@@ -32,6 +39,7 @@ docker-compose.yml, Makefile
    ```
    - UI: http://localhost:8501
    - API docs: http://localhost:8000/docs
+   - Qdrant dashboard: http://localhost:6333/dashboard (REST `6333`, gRPC `6334`)
 
    Source folders are bind-mounted, so local edits reload automatically
    (uvicorn `--reload` for the API, Streamlit run-on-save for the UI).
@@ -45,6 +53,33 @@ uv sync --all-packages
 uv run --package api uvicorn api.app:app --reload --app-dir apps/api/src
 API_URL=http://localhost:8000 uv run --package ui streamlit run apps/ui/app.py
 ```
+
+## Dataset
+
+The RAG work uses the [Amazon Reviews 2023](https://amazon-reviews-2023.github.io/) **Electronics**
+category (43.9M reviews, 1.6M items). The files are large (about 6.5 GB reviews, 1.3 GB metadata) and
+are not committed. Download them into `data/`:
+
+```bash
+mkdir -p data
+B=https://mcauleylab.ucsd.edu/public_datasets/data/amazon_2023/raw
+curl -fL -C - -o data/Electronics.jsonl.gz      $B/review_categories/Electronics.jsonl.gz
+curl -fL -C - -o data/meta_Electronics.jsonl.gz $B/meta_categories/meta_Electronics.jsonl.gz
+```
+
+Both are JSONL; stream them (`gzip.open(..., "rt")`) instead of extracting. Reviews link to items
+through `parent_asin`. The notebooks work on a small sampled subset.
+
+## Vector database (Qdrant)
+
+```bash
+make qdrant        # start only Qdrant
+make qdrant-down   # stop it
+make logs-qdrant
+```
+
+From a notebook on your machine use `http://localhost:6333`; from another container use
+`http://qdrant:6333`. Embeddings come from `gemini-embedding-001` (needs `GEMINI_API_KEY`).
 
 ## API
 
@@ -68,6 +103,6 @@ Errors: `400` missing API key, `422` invalid request, `502` provider failure.
 
 ## Make targets
 
-`make up` · `make run` · `make down` · `make restart` · `make logs` · `make logs-api` · `make logs-ui` · `make shell-api` · `make shell-ui` · `make clean`
+`make up` · `make run` · `make down` · `make restart` · `make logs` · `make logs-api` · `make logs-ui` · `make shell-api` · `make shell-ui` · `make qdrant` · `make qdrant-down` · `make logs-qdrant` · `make clean`
 
 To add a model, edit `MODELS` in `apps/api/src/api/llm.py`.

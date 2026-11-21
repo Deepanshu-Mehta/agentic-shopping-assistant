@@ -24,10 +24,18 @@ venv/
 # Streamlit
 .streamlit/secrets.toml
 
+# Claude Code local files
+.claude/
+
 # OS / editors
 .DS_Store
 .idea/
 .vscode/
 
-# Datasets
+# Datasets (large; download separately, see README)
 data/
+*.jsonl
+*.jsonl.gz
+
+# Local Qdrant data
+qdrant_storage/
