@@ -2,6 +2,8 @@ import logging
 
 from fastapi import FastAPI, HTTPException
 
+from api.api.endpoints import rag_router
+from api.api.middlewares import log_requests
 from api.llm import MODELS, MissingAPIKeyError, run_llm
 from api.schemas import ChatRequest, ChatResponse, ModelsResponse
 
@@ -12,6 +14,8 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="LLM API")
+app.middleware("http")(log_requests)
+app.include_router(rag_router)
 
 
 @app.get("/health")

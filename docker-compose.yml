@@ -8,6 +8,10 @@ services:
       - "8000:8000"                 # local:container, same port
     env_file:
       - .env
+    environment:
+      QDRANT_URL: http://qdrant:6333   # service name on the compose network
+    depends_on:
+      - qdrant
     volumes:
       - ./apps/api:/app/apps/api    # bind mount: uvicorn --reload picks up edits
     healthcheck:

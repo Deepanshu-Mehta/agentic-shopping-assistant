@@ -1,10 +1,10 @@
 # AiEng
 
-A small multi-provider LLM chat app, split into a FastAPI backend and a Streamlit UI.
-Supports OpenAI, Groq and Google Gemini behind one `/chat` endpoint.
+A product-search assistant built as a RAG pipeline over the Amazon Reviews 2023 Electronics dataset,
+split into a FastAPI backend and a Streamlit UI. Questions are embedded with Gemini, matched against
+products in a local Qdrant vector database, and answered by Gemini from the retrieved products only.
 
-It is also the groundwork for a RAG pipeline over the Amazon Reviews 2023 Electronics dataset:
-Gemini embeddings stored in a local Qdrant vector database.
+The API also keeps a generic multi-provider `/chat` endpoint (OpenAI, Groq, Gemini).
 
 ## Structure
 
@@ -12,11 +12,16 @@ Gemini embeddings stored in a local Qdrant vector database.
 apps/
   api/   FastAPI backend (uv workspace member)
     src/api/
-      app.py      routes: /health, /models, /chat
+      app.py      app setup, /health, /models, /chat
       llm.py      provider-specific LLM calls
-      schemas.py  request/response models
+      schemas.py  models for /chat
+      agents/rag.py   RAG pipeline: embed, retrieve, build prompt, generate
+      api/endpoints.py   POST /rag/chat
+      api/models.py      RAG request/response models
+      api/middlewares.py request logging + unique request ID
+      ingest.py   embed products from a JSONL file into Qdrant
       core/config.py  settings loaded from env / .env
-  ui/    Streamlit chat UI (talks to the API over HTTP)
+  ui/    Streamlit product assistant (calls /rag/chat over HTTP)
 notebooks/
   pre/            LLM API experiments
   week1-RAG/
@@ -94,7 +99,14 @@ From a notebook on your machine use `http://localhost:6333`; from another contai
    shopping-assistant prompt that answers from the retrieved products only.
 3. **Generate:** send the prompt to `gemini-3.5-flash`.
 
-Run order: start Qdrant (`make qdrant`), run notebook 02 to embed and upsert the items, then notebook 03.
+Run order: start Qdrant (`make qdrant`), load the products, then ask questions. The same pipeline lives in
+`apps/api/src/api/agents/rag.py` and is served at `POST /rag/chat`. To load products without the notebook:
+
+```bash
+uv run --package api python -m api.ingest data/meta_Electronics_2022_2023_with_Category_rating_100_sample_1000.jsonl --limit 50
+```
+
+Inside Docker the API reaches Qdrant at `http://qdrant:6333` (set through `QDRANT_URL` in `docker-compose.yml`).
 Define the helper functions before calling `rag_pipeline`, and don't reuse a function's name for its result
 (for example `retrieve_data = retrieve_data(...)` replaces the function).
 
@@ -108,6 +120,7 @@ Known limitation: most items have an empty `description`, so embeddings and prom
 | GET    | `/health` | Liveness check                 |
 | GET    | `/models` | Available providers and models |
 | POST   | `/chat`   | Send a conversation, get a reply |
+| POST   | `/rag/chat` | Ask a question about the products; returns `request_id` and `answer` |
 
 ```json
 POST /chat
@@ -118,6 +131,13 @@ POST /chat
   "max_tokens": 500
 }
 ```
+
+```json
+POST /rag/chat
+{ "question": "What charging cables do you have?", "top_k": 5 }
+```
+
+Every request gets a unique ID (logged by the middleware and returned by `/rag/chat`).
 
 Errors: `400` missing API key, `422` invalid request, `502` provider failure.
 

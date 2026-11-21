@@ -4,25 +4,13 @@ import httpx
 import streamlit as st
 
 API_URL = os.getenv("API_URL", "http://localhost:8000")
-SYSTEM_PROMPT = {"role": "system", "content": "You are a helpful assistant"}
+TOP_K = 5
 
 
-@st.cache_data(ttl=60)
-def fetch_models() -> dict[str, list[str]]:
-    r = httpx.get(f"{API_URL}/models", timeout=10)
-    r.raise_for_status()
-    return r.json()["models"]
-
-
-def chat(provider: str, model_name: str, messages: list[dict], max_tokens: int) -> str:
+def rag_chat(question: str, top_k: int = TOP_K) -> str:
     r = httpx.post(
-        f"{API_URL}/chat",
-        json={
-            "provider": provider,
-            "model_name": model_name,
-            "messages": messages,
-            "max_tokens": max_tokens,
-        },
+        f"{API_URL}/rag/chat",
+        json={"question": question, "top_k": top_k},
         timeout=120,
     )
     if r.is_error:
@@ -31,30 +19,15 @@ def chat(provider: str, model_name: str, messages: list[dict], max_tokens: int) 
         except ValueError:
             detail = r.text
         raise RuntimeError(detail)
-    return r.json()["message"]
+    return r.json()["answer"]
 
 
-st.set_page_config(page_title="LLM Chat")
-
-try:
-    models = fetch_models()
-except httpx.HTTPError as e:
-    st.error(f"Cannot reach API at {API_URL}: {e}")
-    st.stop()
+st.set_page_config(page_title="Product Assistant", initial_sidebar_state="collapsed")
+st.title("Product Assistant")
+st.caption("Ask about the products in stock. Answers come from the product catalog.")
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
-
-with st.sidebar:
-    st.title("Settings")
-    provider = st.selectbox("Provider", list(models))
-    model_name = st.selectbox("Model", models[provider])
-    max_tokens = st.slider("Max tokens", 100, 4000, 1000, step=100)
-    if st.button("Clear chat"):
-        st.session_state.messages = []
-        st.rerun()
-
-st.title("LLM Chat")
 
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
@@ -68,12 +41,7 @@ if prompt := st.chat_input("Ask something..."):
     with st.chat_message("assistant"):
         try:
             with st.spinner("Thinking..."):
-                reply = chat(
-                    provider,
-                    model_name,
-                    [SYSTEM_PROMPT] + st.session_state.messages,
-                    max_tokens,
-                ) or "(empty response)"
+                reply = rag_chat(prompt) or "(empty response)"
         except Exception as e:
             reply = f"Error: {e}"
         st.markdown(reply)

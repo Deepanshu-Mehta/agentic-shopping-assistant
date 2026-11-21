@@ -1,0 +1,23 @@
+import logging
+
+from fastapi import APIRouter, HTTPException, Request
+
+from api.agents.rag import rag_pipeline
+from api.api.models import RagRequest, RagResponse
+from api.llm import MissingAPIKeyError
+
+logger = logging.getLogger(__name__)
+
+rag_router = APIRouter(prefix="/rag", tags=["rag"])
+
+
+@rag_router.post("/chat")
+def rag(request: Request, payload: RagRequest) -> RagResponse:
+    try:
+        answer = rag_pipeline(payload.question, payload.top_k)
+    except MissingAPIKeyError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception("RAG pipeline failed")
+        raise HTTPException(status_code=502, detail=f"RAG error: {e}")
+    return RagResponse(request_id=request.state.request_id, answer=answer)
