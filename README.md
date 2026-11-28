@@ -16,6 +16,8 @@ apps/
       llm.py      provider-specific LLM calls
       schemas.py  models for /chat
       agents/rag.py   RAG pipeline: embed, retrieve, build prompt, generate
+      agents/prompts/rag.yaml   versioned RAG prompt (Jinja template)
+      agents/utils/prompt_management.py   load + render prompts from YAML
       api/endpoints.py   POST /rag/chat
       api/models.py      RAG request/response models
       api/middlewares.py request logging + unique request ID
@@ -32,6 +34,7 @@ notebooks/
     01/02-Structured-Outputs.ipynb  instructor + pydantic answers with product references
     03-Hybrid-Search.ipynb  hybrid collection (Gemini dense + BM25 sparse), RRF search
     04-Reranking.ipynb      rerank hybrid results with Cohere
+    05-Prompt-Versioning.ipynb  prompts as Jinja templates in YAML files
 data/             datasets (git-ignored, see "Dataset")
 qdrant_storage/   Qdrant data (git-ignored, created on first run)
 docker-compose.yml, Makefile
@@ -129,6 +132,30 @@ Define the helper functions before calling `rag_pipeline`, and don't reuse a fun
 
 Product text: most items have an empty `description`, so the stored `description` is built from
 `title` + `features`.
+
+## Prompts
+
+Prompts are not hard-coded in Python. Each one is a Jinja template in a YAML file under
+`apps/api/src/api/agents/prompts/`, with a `metadata` block for its name and version:
+
+```yaml
+metadata:
+  name: RAG Prompt
+  version: 1.0.0
+prompts:
+  rag: |
+    ...
+    Context:
+    {{ preprocessed_context }}
+
+    Question:
+    {{ question }}
+```
+
+`build_prompt` loads it with `prompt_template_config("rag.yaml", "rag")` and renders it. A missing variable raises
+an error. The file is read on every request, so edits apply without a restart. Bump `version` when you change a
+prompt: it is recorded on the `build_prompt` step in LangSmith and in eval experiment metadata (`prompt_version`),
+so you can compare prompt versions.
 
 ## Tracing and evals (LangSmith)
 

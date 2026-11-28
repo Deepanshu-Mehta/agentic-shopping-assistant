@@ -22,7 +22,8 @@ import warnings
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-from api.agents.rag import rag_pipeline
+from api.agents.rag import RAG_PROMPT_FILE, rag_pipeline
+from api.agents.utils.prompt_management import prompt_metadata
 from api.core.config import config
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langsmith import Client
@@ -130,6 +131,7 @@ async def run(args: argparse.Namespace):
             "rerank_model": config.RERANK_MODEL if config.COHERE_API_KEY else None,
             "embedding_model": config.EMBEDDING_MODEL,
             "generation_model": config.GENERATION_MODEL,
+            "prompt_version": prompt_metadata(RAG_PROMPT_FILE).get("version"),
             "judge_model": JUDGE_MODEL,
         },
     )
