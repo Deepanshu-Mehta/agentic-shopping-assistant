@@ -25,4 +25,8 @@ def rag(request: Request, payload: RagRequest) -> RagResponse:
     except Exception as e:
         logger.exception("RAG pipeline failed")
         raise HTTPException(status_code=502, detail=f"RAG error: {e}")
-    return RagResponse(request_id=request.state.request_id, answer=result["answer"])
+    return RagResponse(
+        request_id=request.state.request_id,
+        answer=result["answer"],
+        references=result["references"],
+    )

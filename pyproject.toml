@@ -21,6 +21,7 @@ members = [
 
 [dependency-groups]
 dev = [
+    "instructor[google-genai]>=1.17.0",
     "langgraph>=1.2.24",
     "matplotlib>=3.11.2",
     "qdrant-client>=1.20.0",

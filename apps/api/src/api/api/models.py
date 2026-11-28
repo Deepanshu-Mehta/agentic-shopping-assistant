@@ -14,10 +14,22 @@ class RagRequest(BaseModel):
     )
 
 
+class RagReference(BaseModel):
+    id: str = Field(description="Product ID (parent_asin) the answer is based on.")
+    description: str = Field(description="Short description of the product, written by the model.")
+    rating: str | float | None = Field(default=None, description="Average customer rating from the catalog.")
+    price: str | float | None = Field(default=None, description="Price from the catalog, if known.")
+    image: str | None = Field(default=None, description="Product image URL, if known.")
+
+
 class RagResponse(BaseModel):
     request_id: str = Field(
         description="Unique ID of this request. It also appears in the server logs, so you can trace a response."
     )
     answer: str = Field(
         description="The shopping assistant's answer, based only on the retrieved products."
+    )
+    references: list[RagReference] = Field(
+        default_factory=list,
+        description="Products the answer used. Only products that were actually retrieved are included.",
     )

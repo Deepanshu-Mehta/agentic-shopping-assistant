@@ -39,3 +39,6 @@ data/
 
 # Local Qdrant data
 qdrant_storage/
+
+# Playwright MCP browser snapshots
+.playwright-mcp/

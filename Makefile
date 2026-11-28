@@ -1,4 +1,4 @@
-.PHONY: qdrant qdrant-down logs-qdrant build up run down restart logs logs-api logs-ui shell-api shell-ui clean lock
+.PHONY: eval eval-quick qdrant qdrant-down logs-qdrant build up run down restart logs logs-api logs-ui shell-api shell-ui clean lock
 
 build:
 	docker compose build
@@ -17,6 +17,15 @@ qdrant-down:
 
 logs-qdrant:
 	docker compose logs -f qdrant
+
+# Evaluate the RAG pipeline on the LangSmith dataset (needs keys in .env).
+# Extra options:  make eval ARGS="--top-k 10 --experiment-prefix rag-top10"
+eval: qdrant
+	uv run --package api python apps/api/evals/evals_retriever.py $(ARGS)
+
+# Quick local check on 10 examples; nothing is uploaded to LangSmith
+eval-quick: qdrant
+	uv run --package api python apps/api/evals/evals_retriever.py --limit 10 --no-upload $(ARGS)
 
 run:
 	docker compose up --build

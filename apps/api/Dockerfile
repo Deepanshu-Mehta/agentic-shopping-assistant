@@ -15,7 +15,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock .python-version ./
 COPY apps/api/pyproject.toml apps/api/README.md apps/api/
 COPY apps/ui/pyproject.toml apps/ui/
-RUN uv sync --frozen --package api --no-install-project
+RUN uv sync --frozen --package api --no-install-project --no-dev
 
 COPY apps/api apps/api
 

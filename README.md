@@ -97,7 +97,10 @@ From a notebook on your machine use `http://localhost:6333`; from another contai
    (collection `Amazon_items_collection-00`, cosine distance, 3072 dimensions).
 2. **Build prompt:** format the retrieved items (ID, rating, description) and the question into a
    shopping-assistant prompt that answers from the retrieved products only.
-3. **Generate:** send the prompt to `gemini-3.5-flash`.
+3. **Generate:** send the prompt to `gemini-3.5-flash` with a structured output schema (via
+   [instructor](https://python.useinstructor.com)). The model returns `answer` plus `references`: the IDs of the
+   products it used, each with a short description. References to products that were not retrieved are dropped,
+   and rating, price and image are added from Qdrant. See `notebooks/week2/` for the step-by-step version.
 
 Run order: start Qdrant (`make qdrant`), load the products, then ask questions. The same pipeline lives in
 `apps/api/src/api/agents/rag.py` and is served at `POST /rag/chat`. To load products without the notebook:
@@ -127,9 +130,20 @@ LANGSMITH_TRACING=true
 LANGSMITH_PROJECT=ai-eng
 ```
 
-`rag_pipeline` returns `question`, `answer`, `retrieved_context_ids`, `retrieved_context`,
-`retrieved_context_ratings` and `similarity_scores`, so evals can score retrieval and answers from the trace
-output. The HTTP API still returns only `request_id` and `answer`.
+`rag_pipeline` returns `question`, `answer`, `references`, `retrieved_context_ids`, `retrieved_context`,
+`retrieved_context_ratings`, `retrieved_context_prices`, `retrieved_context_images` and `similarity_scores`,
+so evals can score retrieval and answers from the trace output. The HTTP API returns `request_id`, `answer`
+and `references`.
+
+Evals run the pipeline over the LangSmith dataset `rag_evaluation_dataset` and score it with ragas
+(faithfulness, response relevancy, ID-based context precision and recall), judged by `gpt-4.1-mini`.
+They need `GEMINI_API_KEY`, `OPENAI_API_KEY` and a LangSmith Personal Access Token in `.env`:
+
+```bash
+make eval          # full dataset, results uploaded as a LangSmith experiment
+make eval-quick    # first 10 examples, nothing uploaded
+make eval ARGS="--top-k 10 --experiment-prefix rag-top10"
+```
 
 ## API
 
@@ -138,7 +152,7 @@ output. The HTTP API still returns only `request_id` and `answer`.
 | GET    | `/health` | Liveness check                 |
 | GET    | `/models` | Available providers and models |
 | POST   | `/chat`   | Send a conversation, get a reply |
-| POST   | `/rag/chat` | Ask a question about the products; returns `request_id` and `answer` |
+| POST   | `/rag/chat` | Ask a question about the products; returns `request_id`, `answer` and `references` |
 
 ```json
 POST /chat
@@ -153,7 +167,17 @@ POST /chat
 ```json
 POST /rag/chat
 { "question": "What charging cables do you have?", "top_k": 5 }
+
+-> {
+  "request_id": "f4e1601c...",
+  "answer": "Here are the charging cables available: ...",
+  "references": [
+    { "id": "B0...", "description": "Short summary with the product name", "rating": 4.5, "price": 12.99, "image": "https://..." }
+  ]
+}
 ```
+
+The UI shows the answer and a card per referenced product.
 
 Every request gets a unique ID (logged by the middleware and returned by `/rag/chat`).
 
@@ -161,6 +185,6 @@ Errors: `400` missing API key, `422` invalid request, `502` provider failure.
 
 ## Make targets
 
-`make up` · `make run` · `make down` · `make restart` · `make logs` · `make logs-api` · `make logs-ui` · `make shell-api` · `make shell-ui` · `make qdrant` · `make qdrant-down` · `make logs-qdrant` · `make clean`
+`make up` · `make run` · `make down` · `make restart` · `make logs` · `make logs-api` · `make logs-ui` · `make shell-api` · `make shell-ui` · `make qdrant` · `make qdrant-down` · `make logs-qdrant` · `make eval` · `make eval-quick` · `make clean`
 
 To add a model, edit `MODELS` in `apps/api/src/api/llm.py`.
