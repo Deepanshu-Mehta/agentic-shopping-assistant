@@ -17,6 +17,10 @@ COPY apps/api/pyproject.toml apps/api/README.md apps/api/
 COPY apps/ui/pyproject.toml apps/ui/
 RUN uv sync --frozen --package api --no-install-project --no-dev
 
+# Bake the BM25 model into the image so hybrid search works without a download at runtime
+ENV FASTEMBED_CACHE_PATH=/opt/fastembed_cache
+RUN python -c "from fastembed import SparseTextEmbedding; SparseTextEmbedding('Qdrant/bm25', cache_dir='/opt/fastembed_cache')"
+
 COPY apps/api apps/api
 
 EXPOSE 8000

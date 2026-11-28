@@ -28,6 +28,10 @@ notebooks/
     01-explore-amazon-dataset.ipynb  explore and sample the Electronics data
     02-RAG_Preprocessing_Amazon.ipynb  embed items (Gemini) and load them into Qdrant
     03-RAG_pipeline.ipynb  retrieve -> build prompt -> generate answer
+  week2/
+    01/02-Structured-Outputs.ipynb  instructor + pydantic answers with product references
+    03-Hybrid-Search.ipynb  hybrid collection (Gemini dense + BM25 sparse), RRF search
+    04-Reranking.ipynb      rerank hybrid results with Cohere
 data/             datasets (git-ignored, see "Dataset")
 qdrant_storage/   Qdrant data (git-ignored, created on first run)
 docker-compose.yml, Makefile
@@ -40,6 +44,7 @@ docker-compose.yml, Makefile
    cp .env.example .env
    ```
    Keys: `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY` (only the providers you use are required).
+   The RAG assistant needs `GEMINI_API_KEY`; `COHERE_API_KEY` enables reranking (without it the hybrid order is used).
 
 2. Run with Docker (recommended):
    ```bash
@@ -91,35 +96,44 @@ From a notebook on your machine use `http://localhost:6333`; from another contai
 
 ## RAG pipeline
 
-`notebooks/week1-RAG/03-RAG_pipeline.ipynb` answers questions about the product catalog:
+The assistant answers questions about the product catalog (`apps/api/src/api/agents/rag.py`):
 
-1. **Retrieve:** embed the question with `gemini-embedding-001` and fetch the top-k similar items from Qdrant
-   (collection `Amazon_items_collection-00`, cosine distance, 3072 dimensions).
-2. **Build prompt:** format the retrieved items (ID, rating, description) and the question into a
+1. **Hybrid search:** Qdrant runs two searches over the collection `Amazon-items-collection-01-hybrid-search`
+   and merges them with Reciprocal Rank Fusion (RRF), returning 20 candidates:
+   - dense: the question's `gemini-embedding-001` embedding (3072 dims, cosine), which matches on meaning;
+   - sparse: BM25 keyword weights (`Qdrant/bm25` via fastembed, IDF in Qdrant), which matches exact words, brands
+     and model numbers.
+2. **Rerank:** Cohere `rerank-v4.0-pro` reads the question with each candidate and keeps the best `top_k`
+   (default 5). Without `COHERE_API_KEY`, or if Cohere fails, the hybrid order is kept.
+3. **Build prompt:** format the retrieved items (ID, rating, description) and the question into a
    shopping-assistant prompt that answers from the retrieved products only.
-3. **Generate:** send the prompt to `gemini-3.5-flash` with a structured output schema (via
+4. **Generate:** send the prompt to `gemini-3.5-flash` with a structured output schema (via
    [instructor](https://python.useinstructor.com)). The model returns `answer` plus `references`: the IDs of the
    products it used, each with a short description. References to products that were not retrieved are dropped,
    and rating, price and image are added from Qdrant. See `notebooks/week2/` for the step-by-step version.
 
-Run order: start Qdrant (`make qdrant`), load the products, then ask questions. The same pipeline lives in
-`apps/api/src/api/agents/rag.py` and is served at `POST /rag/chat`. To load products without the notebook:
+Run order: start Qdrant (`make qdrant`), load the products, then ask questions at `POST /rag/chat`.
+To load products without the notebook (creates the hybrid collection if needed; point IDs are line numbers, so
+re-running updates the same points):
 
 ```bash
-uv run --package api python -m api.ingest data/meta_Electronics_2022_2023_with_Category_rating_100_sample_1000.jsonl --limit 50
+uv run --package api python -m api.ingest data/meta_Electronics_2022_2023_with_Category_rating_100_sample_1000.jsonl
 ```
+
+Retrieval settings live in `apps/api/src/api/core/config.py` (`QDRANT_COLLECTION`, `PREFETCH_K`,
+`RERANK_CANDIDATES`, `RERANK_MODEL`) and can be overridden from `.env`. The BM25 model is baked into the API image.
 
 Inside Docker the API reaches Qdrant at `http://qdrant:6333` (set through `QDRANT_URL` in `docker-compose.yml`).
 Define the helper functions before calling `rag_pipeline`, and don't reuse a function's name for its result
 (for example `retrieve_data = retrieve_data(...)` replaces the function).
 
-Known limitation: most items have an empty `description`, so embeddings and prompts are better built from
-`title` + `features` + `description`.
+Product text: most items have an empty `description`, so the stored `description` is built from
+`title` + `features`.
 
 ## Tracing and evals (LangSmith)
 
 The RAG pipeline is traced with [LangSmith](https://smith.langchain.com). Each `/rag/chat` call is one trace
-(`rag_pipeline`) with a step per stage: embedding, retrieval, prompt, generation. Traces carry the embedding
+(`rag_pipeline`) with a step per stage: embedding, hybrid retrieval, rerank, prompt, generation. Traces carry the embedding
 model and vector size, Gemini token usage, and the same `request_id` that appears in the logs and the response.
 
 Set these in `.env` (a Tracing Only key is enough to send traces):
@@ -131,7 +145,8 @@ LANGSMITH_PROJECT=ai-eng
 ```
 
 `rag_pipeline` returns `question`, `answer`, `references`, `retrieved_context_ids`, `retrieved_context`,
-`retrieved_context_ratings`, `retrieved_context_prices`, `retrieved_context_images` and `similarity_scores`,
+`retrieved_context_ratings`, `retrieved_context_prices`, `retrieved_context_images`, `similarity_scores` (RRF)
+and `rerank_scores` (Cohere),
 so evals can score retrieval and answers from the trace output. The HTTP API returns `request_id`, `answer`
 and `references`.
 

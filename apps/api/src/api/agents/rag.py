@@ -1,12 +1,18 @@
+import logging
+
+import cohere
 import instructor
 from google import genai
 from langsmith import traceable
 from langsmith.run_helpers import get_current_run_tree
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
+from qdrant_client.models import Document, Fusion, FusionQuery, Prefetch
 
 from api.core.config import config
 from api.llm import MissingAPIKeyError
+
+logger = logging.getLogger(__name__)
 
 
 # Structured output the LLM must return
@@ -56,11 +62,28 @@ def create_embeddings(data, model=config.EMBEDDING_MODEL):
     # the Qdrant client object is not useful in a trace
     process_inputs=lambda inputs: {k: v for k, v in inputs.items() if k != "qdrant_client"},
 )
-def retrieve_data(query, qdrant_client, k=5):
+def retrieve_data(query, qdrant_client, k=5, prefetch_k=config.PREFETCH_K):
+    """Hybrid search: dense (Gemini) + sparse (BM25) candidates, merged with RRF."""
     query_embedding = create_embeddings(query)
     results = qdrant_client.query_points(
         collection_name=config.QDRANT_COLLECTION,
-        query=query_embedding,
+        # 1) run both searches, each returns its own top prefetch_k candidates
+        prefetch=[
+            # dense: semantic match on the Gemini embedding
+            Prefetch(
+                query=query_embedding,
+                using=config.EMBEDDING_MODEL,
+                limit=max(prefetch_k, k),
+            ),
+            # sparse: BM25 keyword match (exact words, brands, model numbers), computed by fastembed
+            Prefetch(
+                query=Document(text=query, model=config.SPARSE_MODEL),
+                using=config.SPARSE_VECTOR_NAME,
+                limit=max(prefetch_k, k),
+            ),
+        ],
+        # 2) merge both candidate lists with Reciprocal Rank Fusion
+        query=FusionQuery(fusion=Fusion.RRF),
         limit=k,
     )
 
@@ -77,6 +100,7 @@ def retrieve_data(query, qdrant_client, k=5):
         retrieved_context_ratings.append(result.payload["average_rating"])
         retrieved_context_prices.append(result.payload.get("price"))
         retrieved_context_images.append(result.payload.get("image"))
+        # with RRF this is the fused rank score, not cosine similarity
         similarity_scores.append(result.score)
 
     return {
@@ -87,6 +111,40 @@ def retrieve_data(query, qdrant_client, k=5):
         "retrieved_context_images": retrieved_context_images,
         "similarity_scores": similarity_scores,
     }
+
+
+@traceable(run_type="retriever", name="rerank")
+def rerank(query, retrieved_context, top_n=5, model=config.RERANK_MODEL):
+    """Re-order the hybrid candidates with Cohere's reranker and keep the top_n.
+
+    Without a COHERE_API_KEY, or if Cohere fails, falls back to the hybrid order
+    so the assistant still answers."""
+    documents = retrieved_context["retrieved_context"]
+    order = list(range(min(top_n, len(documents))))  # fallback: hybrid order
+    rerank_scores = [None] * len(order)
+    reranked = False
+
+    if config.COHERE_API_KEY and documents:
+        try:
+            client = cohere.ClientV2(api_key=config.COHERE_API_KEY)
+            response = client.rerank(model=model, query=query, documents=documents, top_n=top_n)
+            # each result points back to its position in documents (index)
+            order = [r.index for r in response.results]
+            rerank_scores = [r.relevance_score for r in response.results]
+            reranked = True
+        except Exception:
+            logger.warning("Cohere rerank failed, keeping hybrid order", exc_info=True)
+    elif not config.COHERE_API_KEY:
+        logger.warning("COHERE_API_KEY is not set, skipping rerank")
+
+    run = get_current_run_tree()
+    if run:
+        run.add_metadata({"rerank_model": model, "reranked": reranked})
+
+    # re-order every per-product list the same way
+    result = {key: [values[i] for i in order] for key, values in retrieved_context.items()}
+    result["rerank_scores"] = rerank_scores
+    return result
 
 
 @traceable(run_type="parser", name="process_context")
@@ -192,7 +250,9 @@ def rag_pipeline(question, top_k=5):
 
     qdrant_client = QdrantClient(config.QDRANT_URL)
 
-    retrieved_context = retrieve_data(question, qdrant_client, top_k)
+    # 1) hybrid search casts a wide net, 2) the reranker picks the best top_k
+    candidates = retrieve_data(question, qdrant_client, max(config.RERANK_CANDIDATES, top_k))
+    retrieved_context = rerank(question, candidates, top_k)
 
     if retrieved_context["retrieved_context_ids"]:
         prompt = build_prompt(process_context(retrieved_context), question)

@@ -124,6 +124,10 @@ async def run(args: argparse.Namespace):
         upload_results=not args.no_upload,
         metadata={
             "top_k": args.top_k,
+            "collection": config.QDRANT_COLLECTION,
+            "retrieval": "hybrid (dense + bm25, RRF) + rerank",
+            "rerank_candidates": config.RERANK_CANDIDATES,
+            "rerank_model": config.RERANK_MODEL if config.COHERE_API_KEY else None,
             "embedding_model": config.EMBEDDING_MODEL,
             "generation_model": config.GENERATION_MODEL,
             "judge_model": JUDGE_MODEL,

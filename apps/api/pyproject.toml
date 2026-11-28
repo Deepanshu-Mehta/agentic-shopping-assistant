@@ -8,7 +8,9 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "cohere>=7.3.2",
     "fastapi>=0.163.1",
+    "fastembed>=0.9.1",
     "google-genai>=3.3.0",
     "groq>=1.7.0",
     "instructor[google-genai]>=1.17.0",

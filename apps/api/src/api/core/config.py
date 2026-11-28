@@ -9,13 +9,22 @@ class Config(BaseSettings):
     OPENAI_API_KEY: str | None = None
     GROQ_API_KEY: str | None = None
     GEMINI_API_KEY: str | None = None
+    COHERE_API_KEY: str | None = None  # reranking (the Cohere SDK itself only reads CO_API_KEY)
 
     # RAG
     QDRANT_URL: str = "http://localhost:6333"
-    QDRANT_COLLECTION: str = "Amazon_items_collection-00"
-    EMBEDDING_MODEL: str = "gemini-embedding-001"
+    # hybrid collection: dense vector named EMBEDDING_MODEL + sparse vector named SPARSE_VECTOR_NAME
+    QDRANT_COLLECTION: str = "Amazon-items-collection-01-hybrid-search"
+    EMBEDDING_MODEL: str = "gemini-embedding-001"  # also the dense vector's name in Qdrant
     EMBEDDING_DIM: int = 3072  # must match the Qdrant collection's vector size
+    SPARSE_MODEL: str = "Qdrant/bm25"  # fastembed model for keyword (BM25) vectors
+    SPARSE_VECTOR_NAME: str = "bm25"
     GENERATION_MODEL: str = "gemini-3.5-flash"
+
+    # Retrieval: hybrid search returns RERANK_CANDIDATES, the reranker keeps top_k
+    PREFETCH_K: int = 20  # candidates per search (dense and BM25) before RRF fusion
+    RERANK_CANDIDATES: int = 20
+    RERANK_MODEL: str = "rerank-v4.0-pro"
 
     # Real env vars (docker compose) win; .env is picked up for local runs from the repo root.
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")

@@ -21,6 +21,8 @@ members = [
 
 [dependency-groups]
 dev = [
+    "cohere>=7.3.2",
+    "fastembed>=0.9.1",
     "instructor[google-genai]>=1.17.0",
     "langgraph>=1.2.24",
     "matplotlib>=3.11.2",
