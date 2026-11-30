@@ -1,8 +1,14 @@
 # AiEng
 
-A product-search assistant built as a RAG pipeline over the Amazon Reviews 2023 Electronics dataset,
-split into a FastAPI backend and a Streamlit UI. Questions are embedded with Gemini, matched against
-products in a local Qdrant vector database, and answered by Gemini from the retrieved products only.
+A product-search assistant over the Amazon Reviews 2023 Electronics dataset, split into a FastAPI
+backend and a Streamlit UI. Questions are matched against products in a local Qdrant vector database
+(hybrid search + Cohere rerank) and answered by Gemini from the retrieved products only.
+
+It answers in two ways:
+
+- **RAG** (`/rag/chat`): one search, one answer.
+- **Agent** (`/agent/chat`): a LangGraph agent that first routes the question, then searches the catalog
+  as many times as it needs before answering.
 
 The API also keeps a generic multi-provider `/chat` endpoint (OpenAI, Groq, Gemini).
 
@@ -57,7 +63,7 @@ docker-compose.yml, Makefile
    cp .env.example .env
    ```
    Keys: `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY` (only the providers you use are required).
-   The RAG assistant needs `GEMINI_API_KEY`; `COHERE_API_KEY` enables reranking (without it the hybrid order is used).
+   The RAG assistant and the agent need `GEMINI_API_KEY`; `COHERE_API_KEY` enables reranking (without it the hybrid order is used).
 
 2. Run with Docker (recommended):
    ```bash
@@ -143,6 +149,37 @@ Define the helper functions before calling `rag_pipeline`, and don't reuse a fun
 Product text: most items have an empty `description`, so the stored `description` is built from
 `title` + `features`.
 
+## Agent (LangGraph)
+
+The agent (`apps/api/src/api/agents/graph.py`, built in `notebooks/week3/04-Agent-SingleTurn.ipynb`) is a
+LangGraph graph:
+
+```
+START -> intent_router_node --(relevant / mixed)--> agent_node <--> tool_node
+                             \--(not relevant)--> END     agent_node --(final answer)--> END
+```
+
+1. **Intent router:** one Gemini call splits the question into the part about products in stock and
+   everything else. A question with no product part (or one too vague to search for) ends here with a
+   clarifying reply and no search. For a mixed question ("a laptop charger and a joke") only the product
+   part goes on, and a short note about the rest is added to the end of the answer.
+2. **Agent (ReAct):** Gemini decides which tool calls to make, possibly several in one turn (for example one
+   search per product in "earphones and a laptop charger"). The tools run, their results go back to the
+   agent, and it repeats until it answers. It makes at most 4 agent LLM calls; on the last one it must answer
+   with what it has.
+3. **Tool:** `get_formatted_item_context(query, top_k)` in `agents/tools.py` runs the same hybrid search and
+   rerank as the RAG pipeline (`top_k` is kept between 1 and 20). The LLM sees the tool's name, type hints and
+   docstring (read by `get_tool_description`), so keep them accurate when adding a tool to `TOOLS`.
+4. **References:** only products that a tool actually returned are kept, and rating, price and image are
+   added from Qdrant, so the answer has the same shape as `/rag/chat`.
+
+Gemini through instructor only accepts `user` and `model` roles and can't fill a free-form `dict`, so tool
+arguments come back as a JSON string that is validated (invalid JSON is sent back to the LLM to fix). The
+helpers for this live in `agents/utils/utils.py` (a copy of `notebooks/week3/utils/utils.py`).
+
+The other week-3 notebooks (query expansion with parallel retrieval, and a router in front of it) are
+experiments that the agent replaces; they are not part of the app.
+
 ## Prompts
 
 Prompts are not hard-coded in Python. Each one is a Jinja template in a YAML file under
@@ -162,9 +199,10 @@ prompts:
     {{ question }}
 ```
 
-`build_prompt` loads it with `prompt_template_config("rag.yaml", "rag")` and renders it. A missing variable raises
+The prompts are `rag.yaml` (RAG answer), `intent_router.yaml` and `agent.yaml` (agent). `build_prompt` loads the
+RAG one with `prompt_template_config("rag.yaml", "rag")` and renders it. A missing variable raises
 an error. The file is read on every request, so edits apply without a restart. Bump `version` when you change a
-prompt: it is recorded on the `build_prompt` step in LangSmith and in eval experiment metadata (`prompt_version`),
+prompt: it is recorded on the `build_prompt` step (and the agent's `route_user_intent` / `agent_llm` steps) in LangSmith and in eval experiment metadata (`prompt_version`),
 so you can compare prompt versions.
 
 ## Tracing and evals (LangSmith)
@@ -172,6 +210,9 @@ so you can compare prompt versions.
 The RAG pipeline is traced with [LangSmith](https://smith.langchain.com). Each `/rag/chat` call is one trace
 (`rag_pipeline`) with a step per stage: embedding, hybrid retrieval, rerank, prompt, generation. Traces carry the embedding
 model and vector size, Gemini token usage, and the same `request_id` that appears in the logs and the response.
+
+Each `/agent/chat` call is one trace (`agent_pipeline`) with a step per graph node: the router's LLM call, each
+agent LLM call, and each tool call with its retrieval and rerank steps, plus the `request_id`.
 
 Set these in `.env` (a Tracing Only key is enough to send traces):
 
@@ -243,13 +284,12 @@ POST /agent/chat
 }
 ```
 
-The agent first routes the question: the product part goes to a ReAct agent that searches the
-catalog as many times as it needs (at most 4 agent LLM calls), other parts get a short note, and a
-question with no product part gets a clarifying reply without a search.
+`question_relevant` is `false` when no part of the question was about products in stock (the answer is then
+a clarification); `iterations` is the number of agent LLM calls. See "Agent (LangGraph)" above.
 
 The UI shows the answer and a card per referenced product. Pick **Agent** or **RAG** in the sidebar.
 
-Every request gets a unique ID (logged by the middleware and returned by `/rag/chat`).
+Every request gets a unique ID (logged by the middleware and returned by `/rag/chat` and `/agent/chat`).
 
 Errors: `400` missing API key, `422` invalid request, `502` provider failure.
 
