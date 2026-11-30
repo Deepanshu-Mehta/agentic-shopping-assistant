@@ -40,9 +40,19 @@ class AgentRequest(BaseModel):
         min_length=1,
         description="The user's question. Parts that are not about products in stock get a short note instead of an answer.",
     )
+    thread_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9_.:-]+$",
+        description="Conversation to continue (from a previous response). Leave empty to start a new conversation.",
+    )
 
 
 class AgentResponse(RagResponse):
+    thread_id: str = Field(
+        description="Conversation ID. Send it with the next question to continue this conversation."
+    )
     question_relevant: bool = Field(
         description="False if no part of the question was about products in stock; the answer is then a clarification."
     )

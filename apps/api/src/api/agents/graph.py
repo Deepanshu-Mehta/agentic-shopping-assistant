@@ -1,25 +1,31 @@
-"""Single-turn shopping agent (see notebooks/week3/04-Agent-SingleTurn.ipynb).
+"""Multi-turn shopping agent (see notebooks/week3/04-Agent-SingleTurn.ipynb and
+notebooks/week4/01-MultiTurn-Agent.ipynb).
 
     START -> intent_router_node --(relevant / mixed)--> agent_node <--> tool_node
                                  \\--(not relevant)--> END     agent_node --(final answer)--> END
 
 The intent router keeps only the product part of the question (other parts get a short note);
 the agent answers it with a ReAct loop over the retrieval tool in tools.py.
+
+Conversations are saved in Postgres per thread_id (checkpointer.py): each request sends only the new
+question, and the router and agent see the earlier turns, so follow-ups like "which of them is cheaper?" work.
 """
 
 import logging
+import uuid
 from operator import add
 from typing import Annotated, Any, Dict, List
 
 import instructor
 from google import genai
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 from langsmith import traceable
 from langsmith.run_helpers import get_current_run_tree
 from pydantic import BaseModel, Field
 
+from api.agents.checkpointer import get_checkpointer
 from api.agents.rag import RAGUsedContext, build_references
 from api.agents.tools import TOOLS, context_ids, get_products
 from api.agents.utils.prompt_management import prompt_metadata, prompt_template_config
@@ -41,6 +47,7 @@ AGENT_PROMPT_FILE = "agent.yaml"
 AGENT_PROMPT_KEY = "agent"
 
 MAX_ITERATIONS = 4  # safety stop: at most this many agent LLM calls per question
+MAX_HISTORY_TURNS = 5  # earlier turns the router and agent see (keeps the prompt size bounded)
 
 # shown if the agent runs out of iterations before it has an answer
 NO_ANSWER = "Sorry, I couldn't find enough information about the available products to answer that."
@@ -82,17 +89,67 @@ class IntentRouterResponse(BaseModel):
     )
 
 
+# the checkpointer saves this state after every step and loads it again for the next turn of the same thread
 class State(BaseModel):
-    messages: Annotated[List[Any], add] = []
+    messages: Annotated[List[Any], add] = []  # the whole conversation: grows across turns
     question_relevant: bool = False
     relevant_query: str = ""  # from the intent router: only the product part of the question
     clarification: str = ""  # from the intent router: note about the parts we don't answer
+    # per turn: reset by the intent router at the start of every turn
     iteration: int = 0
     answer: str = ""
     available_tools: List[Dict[str, Any]] = []
     tool_calls: List[ToolCall] = []
     final_answer: bool = False
-    references: Annotated[List[RAGUsedContext], add] = []
+    # no `add` reducer: each turn replaces the references (with `add` they would pile up across turns)
+    references: List[RAGUsedContext] = []
+
+
+# our own classes in the state, allowed to be loaded back from a checkpoint
+CHECKPOINT_TYPES = [RAGUsedContext, ToolCall]
+
+
+# ---------------------------------------------------------------------------
+# Conversation helpers: the current turn starts at the last user message, everything before is history
+# ---------------------------------------------------------------------------
+
+
+def is_user_message(message) -> bool:
+    if isinstance(message, dict):
+        return message.get("role") == "user"
+    return isinstance(message, HumanMessage)
+
+
+def message_text(message) -> str:
+    return message["content"] if isinstance(message, dict) else message.text
+
+
+def current_turn_start(messages: list) -> int:
+    """Index of the user message that started the current turn."""
+    for i in range(len(messages) - 1, -1, -1):
+        if is_user_message(messages[i]):
+            return i
+    return 0
+
+
+def recent_turns(messages: list, max_turns: int = MAX_HISTORY_TURNS) -> list:
+    """The last max_turns turns of messages, cut at a user message so no turn is split
+    (a turn is: question, the agent's tool calls and tool results, answer)."""
+    starts = [i for i, message in enumerate(messages) if is_user_message(message)]
+    if len(starts) > max_turns:
+        return messages[starts[-max_turns]:]
+    return messages
+
+
+def history_for_router(messages: list) -> List[Dict[str, str]]:
+    """Earlier questions and final answers (no tool calls or tool results) for the intent router."""
+    history = []
+    for message in recent_turns(messages):
+        if is_user_message(message):
+            history.append({"role": "user", "content": message_text(message)})
+        elif isinstance(message, AIMessage) and not message.tool_calls and message.text:
+            history.append({"role": "assistant", "content": message.text})
+    return history
 
 
 # ---------------------------------------------------------------------------
@@ -162,10 +219,12 @@ def add_prompt_metadata(yaml_file: str, prompt_key: str):
     name="route_user_intent",
     metadata={"ls_provider": "google_genai", "ls_model_name": config.GENERATION_MODEL},
 )
-def route_user_intent(query: str) -> IntentRouterResponse:
-    """Split the question into the searchable product part and everything else (one LLM call)."""
+def route_user_intent(query: str, history: List[Dict[str, str]]) -> IntentRouterResponse:
+    """Split the question into the searchable product part and everything else (one LLM call).
+
+    history: earlier questions and answers of this conversation, to resolve follow-up questions."""
     template = prompt_template_config(INTENT_ROUTER_PROMPT_FILE, INTENT_ROUTER_PROMPT_KEY)
-    prompt = template.render(query=query)
+    prompt = template.render(query=query, history=history)
 
     response = structured_llm_call(prompt, IntentRouterResponse)
 
@@ -181,21 +240,37 @@ def route_user_intent(query: str) -> IntentRouterResponse:
     return response
 
 
+# a new turn starts with these values (the checkpointer still has the previous turn's)
+TURN_RESET = {
+    "iteration": 0,
+    "final_answer": False,
+    "tool_calls": [],
+    "references": [],
+    "answer": "",
+    "relevant_query": "",
+    "clarification": "",
+}
+
+
 def intent_router_node(state: State) -> dict:
-    # single turn: the question is the last user message (a dict or a HumanMessage)
-    last_message = state.messages[-1]
-    question = last_message["content"] if isinstance(last_message, dict) else last_message.text
-    response = route_user_intent(question)
+    # the question is the last user message (a dict or a HumanMessage); everything before it is history
+    start = current_turn_start(state.messages)
+    question = message_text(state.messages[start])
+    response = route_user_intent(question, history_for_router(state.messages[:start]))
 
     if not response.question_relevant:
-        # nothing to search: the clarification is the final answer (the graph ends here)
+        # nothing to search: the clarification is the final answer (the graph ends here);
+        # save it as the assistant's reply, so the next turn sees it in the history
         return {
+            **TURN_RESET,
+            "messages": [AIMessage(content=response.answer)],
             "question_relevant": False,
             "clarification": response.answer,
             "answer": response.answer,
         }
 
     return {
+        **TURN_RESET,
         "question_relevant": True,
         # if the model marks the question relevant but leaves relevant_query empty, use the whole question
         "relevant_query": response.relevant_query.strip() or question,
@@ -221,7 +296,8 @@ def add_clarification(answer: str, clarification: str) -> str:
 
 
 def used_references(references: List[RAGUsedContext], messages: list) -> List[RAGUsedContext]:
-    """Keep only references whose ID was returned by a tool (drops invented IDs) and drop duplicates."""
+    """Keep only references whose ID was returned by a tool in this conversation (drops invented IDs)
+    and drop duplicates. All turns count, so a follow-up can refer to products found earlier."""
     retrieved_ids = {id for m in messages if isinstance(m, ToolMessage) for id in context_ids(m.text)}
     used, seen = [], set()
     for ref in references:
@@ -246,9 +322,12 @@ def agent_node(state: State) -> dict:
     template = prompt_template_config(AGENT_PROMPT_FILE, AGENT_PROMPT_KEY)
     prompt = template.render(available_tools=state.available_tools)
 
-    # single turn: the agent sees only the product part of the question (from the intent router),
-    # followed by its own tool calls and the tool results
-    conversation = [{"role": "user", "content": state.relevant_query}] + to_llm_messages(state.messages[1:])
+    # history (earlier turns, with their tool results), then the current turn: the product part of the
+    # question (from the intent router), followed by this turn's tool calls and tool results
+    start = current_turn_start(state.messages)
+    history = to_llm_messages(recent_turns(state.messages[:start]))
+    current_turn = to_llm_messages(state.messages[start + 1 :])
+    conversation = history + [{"role": "user", "content": state.relevant_query}] + current_turn
 
     response = call_agent_llm(prompt, conversation)
 
@@ -273,8 +352,11 @@ def agent_node(state: State) -> dict:
     }
 
     if final_answer:
-        update["answer"] = add_clarification(response.answer or NO_ANSWER, state.clarification)
+        answer = add_clarification(response.answer or NO_ANSWER, state.clarification)
+        update["answer"] = answer
         update["references"] = used_references(response.references, state.messages)
+        # the history keeps the answer exactly as the user saw it (with the clarification note)
+        update["messages"] = [AIMessage(content=answer)]
 
     return update
 
@@ -294,7 +376,7 @@ def tool_router(state: State) -> str:
 # ---------------------------------------------------------------------------
 
 
-def build_graph():
+def build_workflow() -> StateGraph:
     workflow = StateGraph(State)
 
     workflow.add_node("intent_router_node", intent_router_node)
@@ -319,31 +401,47 @@ def build_graph():
     # after the tools: back to the agent with the results (ReAct loop)
     workflow.add_edge("tool_node", "agent_node")
 
-    return workflow.compile()
+    return workflow
 
 
-graph = build_graph()
+workflow = build_workflow()
+_graph = None
 
 
-def run_agent(question: str, metadata: dict | None = None) -> dict:
-    """Answer one question with the agent graph.
+def get_graph():
+    """The workflow compiled with the Postgres checkpointer (created on the first request)."""
+    global _graph
+    if _graph is None:
+        _graph = workflow.compile(checkpointer=get_checkpointer(CHECKPOINT_TYPES))
+    return _graph
 
-    Returns {"question", "answer", "references", "question_relevant", "iterations"}, where each
-    reference has id, description, rating, price and image (same shape as rag_pipeline)."""
+
+def run_agent(question: str, thread_id: str | None = None, metadata: dict | None = None) -> dict:
+    """Answer one question in a conversation.
+
+    thread_id: the conversation to continue; None starts a new one (its id is returned).
+    Returns {"thread_id", "question", "answer", "references", "question_relevant", "iterations"},
+    where each reference has id, description, rating, price and image (same shape as rag_pipeline)."""
     # fail fast with a clear 400 instead of a provider error (502)
     if not config.GEMINI_API_KEY:
         raise MissingAPIKeyError("GEMINI_API_KEY is not set")
 
-    initial_state = State(
-        messages=[{"role": "user", "content": question}],
-        available_tools=AVAILABLE_TOOLS,
-    )
+    thread_id = thread_id or uuid.uuid4().hex
+    graph = get_graph()
+
+    # only the new question: the checkpointer loads the earlier messages of this thread
+    turn_input = {
+        "messages": [HumanMessage(content=question)],
+        "available_tools": AVAILABLE_TOOLS,
+    }
     result = graph.invoke(
-        initial_state,
+        turn_input,
         config={
+            "configurable": {"thread_id": thread_id},
             "run_name": "agent_pipeline",
             "tags": ["agent"],
-            "metadata": metadata or {},
+            # LangSmith groups traces with the same thread_id into one conversation
+            "metadata": {**(metadata or {}), "thread_id": thread_id},
             # each ReAct round is 2 steps (agent + tools), plus the router
             "recursion_limit": 2 * MAX_ITERATIONS + 5,
         },
@@ -354,6 +452,7 @@ def run_agent(question: str, metadata: dict | None = None) -> dict:
     products = get_products([ref.id for ref in references])
 
     return {
+        "thread_id": thread_id,
         "question": question,
         "answer": result.get("answer") or NO_ANSWER,
         "references": build_references(references, products),

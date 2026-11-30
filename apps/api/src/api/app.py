@@ -1,7 +1,9 @@
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 
+from api.agents.checkpointer import close_checkpointer
 from api.api.agents import agent_router
 from api.api.endpoints import rag_router
 from api.api.middlewares import log_requests
@@ -14,23 +16,41 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="LLM API")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    # the agent's Postgres pool is opened on the first /agent/chat request
+    close_checkpointer()
+
+
+app = FastAPI(
+    title="Product Assistant API",
+    description=(
+        "Shopping assistant over an Amazon Electronics catalog. "
+        "`/agent/chat`: multi-turn LangGraph agent (intent router + ReAct tool use, conversations saved per `thread_id`). "
+        "`/rag/chat`: single-shot RAG (hybrid search + rerank + Gemini). "
+        "`/chat`: plain LLM chat over OpenAI, Groq or Gemini."
+    ),
+    version="0.1.0",
+    lifespan=lifespan,
+)
 app.middleware("http")(log_requests)
 app.include_router(rag_router)
 app.include_router(agent_router)
 
 
-@app.get("/health")
+@app.get("/health", tags=["system"], summary="Liveness check")
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/models")
+@app.get("/models", tags=["llm"], summary="Available providers and models")
 def models() -> ModelsResponse:
     return ModelsResponse(models=MODELS)
 
 
-@app.post("/chat")
+@app.post("/chat", tags=["llm"], summary="Chat with an LLM (OpenAI, Groq or Gemini)")
 def chat(payload: ChatRequest) -> ChatResponse:
     try:
         result = run_llm(

@@ -26,6 +26,10 @@ class Config(BaseSettings):
     RERANK_CANDIDATES: int = 20
     RERANK_MODEL: str = "rerank-v4.0-pro"
 
+    # Agent conversations (LangGraph checkpoints), Postgres from docker-compose.yml.
+    # Local default: port 5433; docker compose sets the in-network URL (postgres:5432).
+    POSTGRES_URI: str = "postgresql://langgraph_user:langgraph_password@localhost:5433/langgraph_db"
+
     # Real env vars (docker compose) win; .env is picked up for local runs from the repo root.
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

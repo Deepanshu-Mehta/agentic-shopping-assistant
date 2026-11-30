@@ -10,8 +10,11 @@ services:
       - .env
     environment:
       QDRANT_URL: http://qdrant:6333   # service name on the compose network
+      # agent conversations; inside the network Postgres listens on 5432
+      POSTGRES_URI: postgresql://langgraph_user:langgraph_password@postgres:5432/langgraph_db
     depends_on:
       - qdrant
+      - postgres
     volumes:
       - ./apps/api:/app/apps/api    # bind mount: uvicorn --reload picks up edits
     healthcheck:
@@ -45,4 +48,20 @@ services:
       - "6334:6334"   # gRPC
     volumes:
       - ./qdrant_storage:/qdrant/storage   # persisted vectors
+    restart: unless-stopped
+
+
+  # LangGraph checkpointer: persists the agent's conversation state per thread_id (multi-turn)
+  postgres:
+    image: postgres:16-alpine
+    container_name: ai-eng-postgres
+    ports:
+      - "5433:5432"   # local:container (5433 locally so it doesn't clash with a local Postgres)
+    environment:
+      POSTGRES_DB: langgraph_db
+      POSTGRES_USER: langgraph_user
+      POSTGRES_PASSWORD: langgraph_password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - ./postgres_data:/var/lib/postgresql/data   # persisted conversations
     restart: unless-stopped

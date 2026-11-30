@@ -1,4 +1,4 @@
-.PHONY: eval eval-quick qdrant qdrant-down logs-qdrant build up run down restart logs logs-api logs-ui shell-api shell-ui clean lock
+.PHONY: test eval eval-quick qdrant qdrant-down logs-qdrant postgres postgres-down build up run down restart logs logs-api logs-ui shell-api shell-ui clean lock
 
 build:
 	docker compose build
@@ -17,6 +17,17 @@ qdrant-down:
 
 logs-qdrant:
 	docker compose logs -f qdrant
+
+# Postgres for the agent's conversations (LangGraph checkpoints), localhost:5433
+postgres:
+	docker compose up -d postgres
+
+postgres-down:
+	docker compose stop postgres
+
+# Unit tests (no API keys or services needed)
+test:
+	uv run --package api pytest apps/api/tests -q
 
 # Evaluate the RAG pipeline on the LangSmith dataset (needs keys in .env).
 # Extra options:  make eval ARGS="--top-k 10 --experiment-prefix rag-top10"

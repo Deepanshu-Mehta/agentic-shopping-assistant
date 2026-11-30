@@ -154,12 +154,15 @@ def rerank(query, retrieved_context, top_n=5, model=config.RERANK_MODEL):
 @traceable(run_type="parser", name="process_context")
 def process_context(context):
     formatted_context = ""
-    for id, chunk, rating in zip(
+    prices = context.get("retrieved_context_prices") or [None] * len(context["retrieved_context_ids"])
+    for id, chunk, rating, price in zip(
         context["retrieved_context_ids"],
         context["retrieved_context"],
         context["retrieved_context_ratings"],
+        prices,
     ):
-        formatted_context += f"- ID : {id}, rating: {rating}, description: {chunk} \n"
+        price_text = f"${price:.2f}" if isinstance(price, (int, float)) else "unknown"
+        formatted_context += f"- ID : {id}, rating: {rating}, price: {price_text}, description: {chunk} \n"
     return formatted_context
 
 

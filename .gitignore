@@ -40,5 +40,8 @@ data/
 # Local Qdrant data
 qdrant_storage/
 
+# Local Postgres data (LangGraph checkpoints)
+postgres_data/
+
 # Playwright MCP browser snapshots
 .playwright-mcp/

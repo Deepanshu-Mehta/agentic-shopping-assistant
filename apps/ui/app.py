@@ -11,9 +11,13 @@ TOP_K = 5
 MODES = {"Agent": "/agent/chat", "RAG": "/rag/chat"}
 
 
-def ask(question: str, mode: str = "Agent", top_k: int = TOP_K) -> dict:
-    """Returns {"answer": str, "references": [{id, description, rating, price, image}, ...]}."""
-    payload = {"question": question} if mode == "Agent" else {"question": question, "top_k": top_k}
+def ask(question: str, mode: str = "Agent", thread_id: str | None = None, top_k: int = TOP_K) -> dict:
+    """Returns {"answer": str, "references": [{id, description, rating, price, image}, ...]},
+    plus "thread_id" in Agent mode (send it with the next question to continue the conversation)."""
+    if mode == "Agent":
+        payload = {"question": question, "thread_id": thread_id}
+    else:
+        payload = {"question": question, "top_k": top_k}
     r = httpx.post(
         f"{API_URL}{MODES[mode]}",
         json=payload,
@@ -55,15 +59,25 @@ st.set_page_config(page_title="Product Assistant", initial_sidebar_state="collap
 st.title("Product Assistant")
 st.caption("Ask about the products in stock. Answers come from the product catalog.")
 
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+if "thread_id" not in st.session_state:
+    # the agent's conversation; the API creates it on the first question
+    st.session_state.thread_id = None
+
 with st.sidebar:
     mode = st.radio(
         "Mode",
         list(MODES),
-        help="Agent: routes the question and searches as many times as it needs. RAG: one search, one answer.",
+        help="Agent: remembers the conversation, routes the question and searches as many times as it needs. "
+        "RAG: one search, one answer, no memory.",
     )
-
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+    if st.button("New conversation"):
+        st.session_state.messages = []
+        st.session_state.thread_id = None
+        st.rerun()
+    if st.session_state.thread_id:
+        st.caption(f"Conversation `{st.session_state.thread_id[:8]}`")
 
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
@@ -79,8 +93,10 @@ if prompt := st.chat_input("Ask something..."):
         references = []
         try:
             with st.spinner("Thinking..."):
-                result = ask(prompt, mode)
+                result = ask(prompt, mode, st.session_state.thread_id)
             reply = result.get("answer") or "(empty response)"
+            if result.get("thread_id"):
+                st.session_state.thread_id = result["thread_id"]
             references = result.get("references", [])
         except Exception as e:
             reply = f"Error: {e}"

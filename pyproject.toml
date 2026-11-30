@@ -1,7 +1,7 @@
 [project]
-name = "ai-eng"
+name = "agentic-shopping-assistant"
 version = "0.1.0"
-description = "Add your description here"
+description = "Multi-turn AI shopping agent: LangGraph ReAct agent, hybrid RAG, Postgres memory (uv workspace root and notebooks)"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -25,7 +25,9 @@ dev = [
     "fastembed>=0.9.1",
     "instructor[google-genai]>=1.17.0",
     "langgraph>=1.2.24",
+    "langgraph-checkpoint-postgres>=3.2.1",
     "matplotlib>=3.11.2",
+    "psycopg2-binary>=2.9.13",
     "qdrant-client>=1.20.0",
     "ragas>=0.4.0",
 ]
