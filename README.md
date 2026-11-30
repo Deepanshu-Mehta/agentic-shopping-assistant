@@ -1,96 +1,270 @@
-# AiEng
+<div align="center">
 
-A product-search assistant over the Amazon Reviews 2023 Electronics dataset, split into a FastAPI
-backend and a Streamlit UI. Questions are matched against products in a local Qdrant vector database
-(hybrid search + Cohere rerank) and answered by Gemini from the retrieved products only.
+# 🛒 Agentic Shopping Assistant
 
-It answers in two ways:
+**A multi-turn shopping assistant over an Amazon Electronics catalog,
+built with hybrid retrieval, reranking and a LangGraph agent.**
 
-- **RAG** (`/rag/chat`): one search, one answer.
-- **Agent** (`/agent/chat`): a LangGraph agent that first routes the question, then searches the catalog
-  as many times as it needs before answering.
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.165-009688?logo=fastapi&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-1.2-1C3C3C?logo=langchain&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-1.67-FF4B4B?logo=streamlit&logoColor=white)
+![Qdrant](https://img.shields.io/badge/Qdrant-hybrid%20search-DC244C)
+![Gemini](https://img.shields.io/badge/Gemini-3.5%20Flash-8E75B2?logo=googlegemini&logoColor=white)
+![Postgres](https://img.shields.io/badge/Postgres-16-4169E1?logo=postgresql&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-compose-2496ED?logo=docker&logoColor=white)
 
-The API also keeps a generic multi-provider `/chat` endpoint (OpenAI, Groq, Gemini).
+<img src="docs/images/ui-conversation.png" alt="Follow-up question answered from the earlier search results" width="900">
 
-## Structure
+<sub>A follow-up ("Which of them is the cheapest?") answered from the products found in the previous turn.</sub>
 
+</div>
+
+---
+
+## Contents
+
+- [Highlights](#highlights)
+- [Screenshots](#screenshots)
+- [Architecture](#architecture)
+- [How it works](#how-it-works)
+- [Tech stack](#tech-stack)
+- [Quick start](#quick-start)
+- [Loading the catalog](#loading-the-catalog)
+- [API reference](#api-reference)
+- [Configuration](#configuration)
+- [Observability and evaluation](#observability-and-evaluation)
+- [Testing](#testing)
+- [Project structure](#project-structure)
+- [Notebooks](#notebooks)
+- [Make targets](#make-targets)
+- [Limitations and next steps](#limitations-and-next-steps)
+
+## Highlights
+
+- **Multi-turn agent:** a LangGraph graph with an **intent router** and a **ReAct** tool loop. Conversations are
+  saved in Postgres per `thread_id`, so follow-ups like *"which of them is cheapest?"* just work.
+- **Intent routing:** off-topic questions get a polite clarification without a search; mixed questions
+  (*"a laptop charger and a joke"*) answer the product part and add a short note about the rest.
+- **Hybrid retrieval:** dense Gemini embeddings plus sparse BM25 in Qdrant, fused with Reciprocal Rank Fusion,
+  then reranked by Cohere.
+- **Grounded answers:** structured outputs (instructor + pydantic). Every referenced product must come from
+  a search result, so invented IDs are dropped, and each reference gets its rating, price and image for the UI.
+- **Prompts as versioned YAML:** Jinja templates with version metadata, recorded on every trace.
+- **Observability and evals:** LangSmith tracing (token usage, prompt versions, request and thread IDs) and
+  ragas evaluation on a LangSmith dataset.
+- **Production-minded:** FastAPI with request IDs and clear error codes (400/422/502/503), Docker Compose for the
+  whole stack, unit tests that need no API keys.
+
+## Screenshots
+
+| Intent router | Mixed question |
+|:---:|:---:|
+| <img src="docs/images/ui-intent-router.png" alt="Off-topic question gets a clarification" width="430"> | <img src="docs/images/ui-mixed-question.png" alt="Product part answered, note about the joke, product cards" width="430"> |
+| An off-topic question gets a clarification with no search; the product question that follows is answered. | The product part is answered with product cards; *"I can't tell jokes…"* is added at the end. |
+
+<details>
+<summary><b>API docs (Swagger UI)</b></summary>
+<br>
+<img src="docs/images/api-docs.png" alt="Product Assistant API docs" width="900">
+</details>
+
+## Architecture
+
+```mermaid
+flowchart TB
+    user(["👤 User"]) --> ui["Streamlit UI<br/><sub>keeps thread_id</sub>"]
+    ui -- "/agent/chat<br/>/rag/chat" --> api
+
+    subgraph backend["API service (FastAPI)"]
+        direction TB
+        api["Routers<br/><sub>validation · errors</sub>"]
+        api --> agent["LangGraph agent<br/><sub>intent router + ReAct loop</sub>"]
+        api --> rag["RAG pipeline<br/><sub>one search, one answer</sub>"]
+        agent --> tool["Retrieval tool"]
+        tool --> retrieval["Hybrid search + rerank"]
+        rag --> retrieval
+    end
+
+    subgraph services["Data and model services"]
+        direction LR
+        gemini["Gemini<br/><sub>3.5 Flash · embeddings</sub>"]
+        qdrant[("Qdrant<br/><sub>dense + BM25 vectors</sub>")]
+        cohere["Cohere<br/><sub>rerank-v4.0-pro</sub>"]
+        postgres[("Postgres<br/><sub>conversation checkpoints</sub>")]
+        langsmith["LangSmith<br/><sub>traces</sub>"]
+    end
+
+    agent --> gemini
+    rag --> gemini
+    retrieval --> qdrant
+    retrieval --> cohere
+    agent <--> postgres
+    backend -. traces .-> langsmith
 ```
-apps/
-  api/   FastAPI backend (uv workspace member)
-    src/api/
-      app.py      app setup, /health, /models, /chat
-      llm.py      provider-specific LLM calls
-      schemas.py  models for /chat
-      agents/rag.py   RAG pipeline: embed, retrieve, build prompt, generate
-      agents/graph.py   LangGraph agent: intent router + ReAct loop over the retrieval tool
-      agents/tools.py   tools the agent can call (get_formatted_item_context)
-      agents/prompts/rag.yaml   versioned RAG prompt (Jinja template)
-      agents/prompts/agent.yaml, intent_router.yaml   versioned agent and router prompts
-      agents/utils/prompt_management.py   load + render prompts from YAML
-      agents/utils/utils.py   tool descriptions and Gemini helpers for the agent
-      api/endpoints.py   POST /rag/chat
-      api/agents.py      POST /agent/chat
-      api/models.py      RAG and agent request/response models
-      api/middlewares.py request logging + unique request ID
-      ingest.py   embed products from a JSONL file into Qdrant
-      core/config.py  settings loaded from env / .env
-  ui/    Streamlit product assistant (calls /agent/chat or /rag/chat over HTTP)
-notebooks/
-  pre/            LLM API experiments
-  week1-RAG/
-    01-explore-amazon-dataset.ipynb  explore and sample the Electronics data
-    02-RAG_Preprocessing_Amazon.ipynb  embed items (Gemini) and load them into Qdrant
-    03-RAG_pipeline.ipynb  retrieve -> build prompt -> generate answer
-  week2/
-    01/02-Structured-Outputs.ipynb  instructor + pydantic answers with product references
-    03-Hybrid-Search.ipynb  hybrid collection (Gemini dense + BM25 sparse), RRF search
-    04-Reranking.ipynb      rerank hybrid results with Cohere
-    05-Prompt-Versioning.ipynb  prompts as Jinja templates in YAML files
-  week3/
-    01-Langraph.ipynb         LangGraph basics: state, tool node, ReAct loop
-    02-Query-Rewriting.ipynb  query expansion, sequential vs parallel retrieval (Send)
-    03-Router.ipynb           intent router in front of the parallel RAG graph
-    04-Agent-SingleTurn.ipynb intent router + ReAct agent (ported to agents/graph.py)
-data/             datasets (git-ignored, see "Dataset")
-qdrant_storage/   Qdrant data (git-ignored, created on first run)
-docker-compose.yml, Makefile
+
+### Agent graph
+
+```mermaid
+flowchart TD
+    start(["START"]) --> router["intent_router_node<br/><sub>reads the conversation,<br/>rewrites follow-ups</sub>"]
+    router -- "relevant / mixed" --> agent["agent_node<br/><sub>Gemini decides:<br/>tool calls or final answer</sub>"]
+    router -- "not relevant<br/>(clarification)" --> stop(["END"])
+    agent -- "tool calls" --> tools["tool_node<br/><sub>runs the searches</sub>"]
+    tools -- "tool results" --> agent
+    agent -- "final answer<br/>(or 4 LLM calls reached)" --> stop
 ```
 
-## Setup
+### A conversation turn
 
-1. Copy the env template and add your keys:
-   ```bash
-   cp .env.example .env
-   ```
-   Keys: `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY` (only the providers you use are required).
-   The RAG assistant and the agent need `GEMINI_API_KEY`; `COHERE_API_KEY` enables reranking (without it the hybrid order is used).
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as Streamlit UI
+    participant API as FastAPI
+    participant PG as Postgres
+    participant R as Intent router
+    participant A as Agent (ReAct)
+    participant T as Search tool
 
-2. Run with Docker (recommended):
-   ```bash
-   make up
-   ```
-   - UI: http://localhost:8501
-   - API docs: http://localhost:8000/docs
-   - Qdrant dashboard: http://localhost:6333/dashboard (REST `6333`, gRPC `6334`)
+    UI->>API: POST /agent/chat {question, thread_id}
+    API->>PG: load the thread's saved state
+    API->>R: new question + recent turns
+    R-->>API: standalone query (+ note for off-topic parts)
+    loop until a final answer (max 4 LLM calls)
+        API->>A: history + query + this turn's tool results
+        A-->>API: tool calls, or the answer with references
+        API->>T: hybrid search + rerank
+        T-->>API: products (ID, rating, price, description)
+    end
+    API->>PG: save the turn
+    API-->>UI: {answer, references, thread_id}
+```
 
-   Source folders are bind-mounted, so local edits reload automatically
-   (uvicorn `--reload` for the API, Streamlit run-on-save for the UI).
+## How it works
 
-### Without Docker
+### Retrieval
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.12+.
+```mermaid
+flowchart LR
+    q["Query"] --> dense["Gemini embedding<br/><sub>3072-d, cosine</sub>"]
+    q --> sparse["BM25<br/><sub>fastembed, IDF in Qdrant</sub>"]
+    dense --> rrf["RRF fusion<br/><sub>20 candidates</sub>"]
+    sparse --> rrf
+    rrf --> rerank["Cohere rerank-v4.0-pro<br/><sub>keeps top_k</sub>"]
+    rerank --> ctx["Formatted products<br/><sub>ID · rating · price · description</sub>"]
+```
+
+- **Dense** matching finds products by meaning; **sparse** (BM25) matching catches exact brands and model numbers.
+- Without `COHERE_API_KEY`, or if Cohere fails, the hybrid order is kept, so the assistant still answers.
+- The same functions (`agents/rag.py`) serve both the RAG endpoint and the agent's tool.
+
+### Intent router
+
+One Gemini call splits the latest question into the **product part** and **everything else**, using the last
+5 turns of the conversation:
+
+| Question | Result |
+|---|---|
+| "Recommend earbuds for running" | searched as is |
+| "Which of them has the longest battery life?" (after earbuds were shown) | rewritten to a standalone query that names the earlier products |
+| "A laptop charger and tell me a joke" | the charger is searched; *"I can't tell jokes…"* is added to the answer |
+| "What's the weather in Delhi?" | no search; a clarification is the answer |
+
+### ReAct agent
+
+Gemini returns a structured `AgentResponse`: either **tool calls** or a **final answer with references**.
+Several tool calls can run in one turn (one search per product in *"earphones and a laptop charger"*). The tools
+run, their results go back to the agent, and it repeats until it answers. At most 4 agent LLM calls are made;
+on the last one the agent must answer with what it has. A follow-up about products already shown is answered
+from the earlier search results, without searching again.
+
+Gemini-specific details are handled in `agents/utils/utils.py`. Tool arguments come back as a JSON string, which
+is validated, and invalid JSON is sent back to the LLM to fix. Messages are mapped to Gemini's `user` and
+`model` roles.
+
+### Conversations
+
+```mermaid
+flowchart LR
+    q1["Turn 1<br/><sub>no thread_id</sub>"] -- "new thread_id" --> s1[("checkpoint")]
+    s1 --> q2["Turn 2<br/><sub>same thread_id</sub>"] --> s2[("checkpoint")]
+    s2 --> q3["Turn 3<br/><sub>same thread_id</sub>"] --> s3[("checkpoint")]
+```
+
+- LangGraph's **Postgres checkpointer** saves the graph state after every step under the `thread_id`.
+- Each request sends **only the new question**; earlier messages are loaded from Postgres.
+- Per-turn values (iteration count, references) are reset at the start of every turn.
+- The router and agent see the **last 5 whole turns**, which keeps prompts bounded in long conversations.
+- LangSmith groups the traces of a conversation by `thread_id`.
+
+### Prompts
+
+Prompts live in `apps/api/src/api/agents/prompts/` as Jinja templates with version metadata, and are re-read on
+every request, so edits apply without a restart:
+
+| File | Used by | Version |
+|---|---|---|
+| `rag.yaml` | RAG answer | 1.0.0 |
+| `intent_router.yaml` | intent router (with conversation history) | 1.1.0 |
+| `agent.yaml` | ReAct agent | 1.1.0 |
+
+The prompt name and version are recorded on each LLM step in LangSmith and in eval experiment metadata.
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| LLM | Google Gemini `gemini-3.5-flash` via [instructor](https://python.useinstructor.com) (structured outputs) |
+| Embeddings | `gemini-embedding-001` (3072-d) + BM25 (`Qdrant/bm25`, fastembed) |
+| Vector DB | Qdrant: hybrid collection, RRF fusion |
+| Reranking | Cohere `rerank-v4.0-pro` |
+| Agent | LangGraph: StateGraph, ToolNode, conditional edges, Postgres checkpointer |
+| API | FastAPI + pydantic |
+| UI | Streamlit |
+| Conversation store | Postgres 16 (`langgraph-checkpoint-postgres`, psycopg 3 pool) |
+| Observability / evals | LangSmith, ragas |
+| Tooling | uv workspace, Docker Compose, Makefile, pytest, ruff |
+
+## Quick start
+
+**Prerequisites:** Docker, [uv](https://docs.astral.sh/uv/) (for local runs and ingestion), and API keys for
+Gemini (required), Cohere (optional, enables reranking) and LangSmith (optional, tracing).
+
+```bash
+git clone https://github.com/Deepanshu-Mehta/agentic-shopping-assistant.git
+cd agentic-shopping-assistant
+cp .env.example .env          # add GEMINI_API_KEY, optionally COHERE_API_KEY and LANGSMITH_*
+make up                       # builds and starts API, UI, Qdrant and Postgres
+```
+
+| Service | URL |
+|---|---|
+| UI | http://localhost:8501 |
+| API docs | http://localhost:8000/docs |
+| Qdrant dashboard | http://localhost:6333/dashboard |
+| Postgres (conversations) | `localhost:5433`, database `langgraph_db` |
+
+On first run, [load the catalog](#loading-the-catalog) into Qdrant. Source folders are bind-mounted, so edits
+reload automatically (uvicorn `--reload` for the API, run-on-save for Streamlit).
+
+<details>
+<summary><b>Run without Docker</b></summary>
+
+Requires Python 3.12+ and uv.
 
 ```bash
 uv sync --all-packages
+make qdrant postgres          # Qdrant for products, Postgres for conversations
 uv run --package api uvicorn api.app:app --reload --app-dir apps/api/src
 API_URL=http://localhost:8000 uv run --package ui streamlit run apps/ui/app.py
 ```
+</details>
 
-## Dataset
+## Loading the catalog
 
-The RAG work uses the [Amazon Reviews 2023](https://amazon-reviews-2023.github.io/) **Electronics**
-category (43.9M reviews, 1.6M items). The files are large (about 6.5 GB reviews, 1.3 GB metadata) and
-are not committed. Download them into `data/`:
+The data comes from the [Amazon Reviews 2023](https://amazon-reviews-2023.github.io/) dataset, **Electronics**
+category (43.9M reviews, 1.6M items). The files are large and not committed; download them into `data/`:
 
 ```bash
 mkdir -p data
@@ -99,202 +273,217 @@ curl -fL -C - -o data/Electronics.jsonl.gz      $B/review_categories/Electronics
 curl -fL -C - -o data/meta_Electronics.jsonl.gz $B/meta_categories/meta_Electronics.jsonl.gz
 ```
 
-Both are JSONL; stream them (`gzip.open(..., "rt")`) instead of extracting. Reviews link to items
-through `parent_asin`. The notebooks work on a small sampled subset.
-
-## Vector database (Qdrant)
+`notebooks/week1-RAG/01-explore-amazon-dataset.ipynb` samples 1,000 products (2022–2023, 100+ ratings). Load them
+into Qdrant with:
 
 ```bash
-make qdrant        # start only Qdrant
-make qdrant-down   # stop it
-make logs-qdrant
-```
-
-From a notebook on your machine use `http://localhost:6333`; from another container use
-`http://qdrant:6333`. Embeddings come from `gemini-embedding-001` (needs `GEMINI_API_KEY`).
-
-## RAG pipeline
-
-The assistant answers questions about the product catalog (`apps/api/src/api/agents/rag.py`):
-
-1. **Hybrid search:** Qdrant runs two searches over the collection `Amazon-items-collection-01-hybrid-search`
-   and merges them with Reciprocal Rank Fusion (RRF), returning 20 candidates:
-   - dense: the question's `gemini-embedding-001` embedding (3072 dims, cosine), which matches on meaning;
-   - sparse: BM25 keyword weights (`Qdrant/bm25` via fastembed, IDF in Qdrant), which matches exact words, brands
-     and model numbers.
-2. **Rerank:** Cohere `rerank-v4.0-pro` reads the question with each candidate and keeps the best `top_k`
-   (default 5). Without `COHERE_API_KEY`, or if Cohere fails, the hybrid order is kept.
-3. **Build prompt:** format the retrieved items (ID, rating, description) and the question into a
-   shopping-assistant prompt that answers from the retrieved products only.
-4. **Generate:** send the prompt to `gemini-3.5-flash` with a structured output schema (via
-   [instructor](https://python.useinstructor.com)). The model returns `answer` plus `references`: the IDs of the
-   products it used, each with a short description. References to products that were not retrieved are dropped,
-   and rating, price and image are added from Qdrant. See `notebooks/week2/` for the step-by-step version.
-
-Run order: start Qdrant (`make qdrant`), load the products, then ask questions at `POST /rag/chat`.
-To load products without the notebook (creates the hybrid collection if needed; point IDs are line numbers, so
-re-running updates the same points):
-
-```bash
+make qdrant
 uv run --package api python -m api.ingest data/meta_Electronics_2022_2023_with_Category_rating_100_sample_1000.jsonl
 ```
 
-Retrieval settings live in `apps/api/src/api/core/config.py` (`QDRANT_COLLECTION`, `PREFETCH_K`,
-`RERANK_CANDIDATES`, `RERANK_MODEL`) and can be overridden from `.env`. The BM25 model is baked into the API image.
+This creates the hybrid collection (dense + sparse vectors and a `parent_asin` index) if needed. Point IDs are
+line numbers, so re-running updates the same points. Product text is `title + features`, because most items have
+an empty description.
 
-Inside Docker the API reaches Qdrant at `http://qdrant:6333` (set through `QDRANT_URL` in `docker-compose.yml`).
-Define the helper functions before calling `rag_pipeline`, and don't reuse a function's name for its result
-(for example `retrieve_data = retrieve_data(...)` replaces the function).
+## API reference
 
-Product text: most items have an empty `description`, so the stored `description` is built from
-`title` + `features`.
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/agent/chat` | Ask the agent. Send `thread_id` to continue a conversation. |
+| `POST` | `/rag/chat` | Single-shot RAG: one search, one answer. |
+| `POST` | `/chat` | Plain LLM chat over OpenAI, Groq or Gemini. |
+| `GET` | `/models` | Available providers and models. |
+| `GET` | `/health` | Liveness check. |
 
-## Agent (LangGraph)
-
-The agent (`apps/api/src/api/agents/graph.py`, built in `notebooks/week3/04-Agent-SingleTurn.ipynb`) is a
-LangGraph graph:
-
-```
-START -> intent_router_node --(relevant / mixed)--> agent_node <--> tool_node
-                             \--(not relevant)--> END     agent_node --(final answer)--> END
-```
-
-1. **Intent router:** one Gemini call splits the question into the part about products in stock and
-   everything else. A question with no product part (or one too vague to search for) ends here with a
-   clarifying reply and no search. For a mixed question ("a laptop charger and a joke") only the product
-   part goes on, and a short note about the rest is added to the end of the answer.
-2. **Agent (ReAct):** Gemini decides which tool calls to make, possibly several in one turn (for example one
-   search per product in "earphones and a laptop charger"). The tools run, their results go back to the
-   agent, and it repeats until it answers. It makes at most 4 agent LLM calls; on the last one it must answer
-   with what it has.
-3. **Tool:** `get_formatted_item_context(query, top_k)` in `agents/tools.py` runs the same hybrid search and
-   rerank as the RAG pipeline (`top_k` is kept between 1 and 20). The LLM sees the tool's name, type hints and
-   docstring (read by `get_tool_description`), so keep them accurate when adding a tool to `TOOLS`.
-4. **References:** only products that a tool actually returned are kept, and rating, price and image are
-   added from Qdrant, so the answer has the same shape as `/rag/chat`.
-
-Gemini through instructor only accepts `user` and `model` roles and can't fill a free-form `dict`, so tool
-arguments come back as a JSON string that is validated (invalid JSON is sent back to the LLM to fix). The
-helpers for this live in `agents/utils/utils.py` (a copy of `notebooks/week3/utils/utils.py`).
-
-The other week-3 notebooks (query expansion with parallel retrieval, and a router in front of it) are
-experiments that the agent replaces; they are not part of the app.
-
-## Prompts
-
-Prompts are not hard-coded in Python. Each one is a Jinja template in a YAML file under
-`apps/api/src/api/agents/prompts/`, with a `metadata` block for its name and version:
-
-```yaml
-metadata:
-  name: RAG Prompt
-  version: 1.0.0
-prompts:
-  rag: |
-    ...
-    Context:
-    {{ preprocessed_context }}
-
-    Question:
-    {{ question }}
-```
-
-The prompts are `rag.yaml` (RAG answer), `intent_router.yaml` and `agent.yaml` (agent). `build_prompt` loads the
-RAG one with `prompt_template_config("rag.yaml", "rag")` and renders it. A missing variable raises
-an error. The file is read on every request, so edits apply without a restart. Bump `version` when you change a
-prompt: it is recorded on the `build_prompt` step (and the agent's `route_user_intent` / `agent_llm` steps) in LangSmith and in eval experiment metadata (`prompt_version`),
-so you can compare prompt versions.
-
-## Tracing and evals (LangSmith)
-
-The RAG pipeline is traced with [LangSmith](https://smith.langchain.com). Each `/rag/chat` call is one trace
-(`rag_pipeline`) with a step per stage: embedding, hybrid retrieval, rerank, prompt, generation. Traces carry the embedding
-model and vector size, Gemini token usage, and the same `request_id` that appears in the logs and the response.
-
-Each `/agent/chat` call is one trace (`agent_pipeline`) with a step per graph node: the router's LLM call, each
-agent LLM call, and each tool call with its retrieval and rerank steps, plus the `request_id`.
-
-Set these in `.env` (a Tracing Only key is enough to send traces):
-
-```
-LANGSMITH_API_KEY=...
-LANGSMITH_TRACING=true
-LANGSMITH_PROJECT=ai-eng
-```
-
-`rag_pipeline` returns `question`, `answer`, `references`, `retrieved_context_ids`, `retrieved_context`,
-`retrieved_context_ratings`, `retrieved_context_prices`, `retrieved_context_images`, `similarity_scores` (RRF)
-and `rerank_scores` (Cohere),
-so evals can score retrieval and answers from the trace output. The HTTP API returns `request_id`, `answer`
-and `references`.
-
-Evals run the pipeline over the LangSmith dataset `rag_evaluation_dataset` and score it with ragas
-(faithfulness, response relevancy, ID-based context precision and recall), judged by `gpt-4.1-mini`.
-They need `GEMINI_API_KEY`, `OPENAI_API_KEY` and a LangSmith Personal Access Token in `.env`:
+**Start a conversation**, then continue it with the returned `thread_id`:
 
 ```bash
-make eval          # full dataset, results uploaded as a LangSmith experiment
-make eval-quick    # first 10 examples, nothing uploaded
-make eval ARGS="--top-k 10 --experiment-prefix rag-top10"
+curl -s -X POST localhost:8000/agent/chat -H 'content-type: application/json' \
+  -d '{"question": "Can I get some earphones for running?"}'
 ```
 
-## API
-
-| Method | Path      | Description                    |
-|--------|-----------|--------------------------------|
-| GET    | `/health` | Liveness check                 |
-| GET    | `/models` | Available providers and models |
-| POST   | `/chat`   | Send a conversation, get a reply |
-| POST   | `/rag/chat` | Ask a question about the products; returns `request_id`, `answer` and `references` |
-| POST   | `/agent/chat` | Same answer shape, from the agent; also returns `question_relevant` and `iterations` |
-
 ```json
-POST /chat
 {
-  "provider": "Groq",
-  "model_name": "openai/gpt-oss-20b",
-  "messages": [{"role": "user", "content": "Hello"}],
-  "max_tokens": 500
-}
-```
-
-```json
-POST /rag/chat
-{ "question": "What charging cables do you have?", "top_k": 5 }
-
--> {
-  "request_id": "f4e1601c...",
-  "answer": "Here are the charging cables available: ...",
+  "request_id": "694a1a4d0ff44c13...",
+  "thread_id": "902d801a...",
+  "answer": "Here are the top earphones for running available in stock: ...",
   "references": [
-    { "id": "B0...", "description": "Short summary with the product name", "rating": 4.5, "price": 12.99, "image": "https://..." }
-  ]
-}
-```
-
-```json
-POST /agent/chat
-{ "question": "Suggest a laptop charger and tell me a joke" }
-
--> {
-  "request_id": "...",
-  "answer": "Here are the laptop chargers available: ...\n\nI can't tell jokes, as I can only help with products in stock.",
-  "references": [ { "id": "B0...", "description": "...", "rating": 4.6, "price": 55.99, "image": "https://..." } ],
+    { "id": "B0BN48FNT5", "description": "AOTONOK Wireless Earbud ...", "rating": 4.2, "price": 25.99, "image": "https://..." }
+  ],
   "question_relevant": true,
   "iterations": 2
 }
 ```
 
-`question_relevant` is `false` when no part of the question was about products in stock (the answer is then
-a clarification); `iterations` is the number of agent LLM calls. See "Agent (LangGraph)" above.
+```bash
+curl -s -X POST localhost:8000/agent/chat -H 'content-type: application/json' \
+  -d '{"question": "Which of them is the cheapest?", "thread_id": "902d801a..."}'
+```
 
-The UI shows the answer and a card per referenced product. Pick **Agent** or **RAG** in the sidebar.
+| Field | Meaning |
+|---|---|
+| `thread_id` | Conversation ID. Omit it to start a new conversation. |
+| `references` | Products the answer used: only products a search actually returned, with catalog rating, price and image. |
+| `question_relevant` | `false` when no part of the question was about products; the answer is then a clarification. |
+| `iterations` | Number of agent LLM calls in this turn. |
+| `request_id` | Unique per request; also in the server logs and the LangSmith trace. |
 
-Every request gets a unique ID (logged by the middleware and returned by `/rag/chat` and `/agent/chat`).
+**`/rag/chat`** takes `{"question": "...", "top_k": 5}` (`top_k` 1–20) and returns `request_id`, `answer` and
+`references`.
 
-Errors: `400` missing API key, `422` invalid request, `502` provider failure.
+| Status | Meaning |
+|---|---|
+| `400` | Missing API key (e.g. `GEMINI_API_KEY`) |
+| `422` | Invalid request (empty question, malformed `thread_id`, `top_k` out of range) |
+| `502` | Upstream provider failure (Gemini, Cohere, Qdrant) |
+| `503` | Conversation database (Postgres) unavailable (`/agent/chat` only) |
+
+## Configuration
+
+Settings are read from the environment or `.env` (`apps/api/src/api/core/config.py`).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GEMINI_API_KEY` | | **Required.** Embeddings and generation |
+| `COHERE_API_KEY` | | Reranking (skipped without it) |
+| `LANGSMITH_API_KEY`, `LANGSMITH_TRACING`, `LANGSMITH_PROJECT` | | Tracing |
+| `OPENAI_API_KEY`, `GROQ_API_KEY` | | `/chat` providers; OpenAI is also the eval judge |
+| `QDRANT_URL` | `http://localhost:6333` | Qdrant (Compose sets `http://qdrant:6333`) |
+| `QDRANT_COLLECTION` | `Amazon-items-collection-01-hybrid-search` | Product collection |
+| `POSTGRES_URI` | `postgresql://langgraph_user:…@localhost:5433/langgraph_db` | Conversation store (Compose sets the in-network URL) |
+| `GENERATION_MODEL` | `gemini-3.5-flash` | LLM for router, agent and RAG |
+| `EMBEDDING_MODEL` | `gemini-embedding-001` | Dense embeddings (also the vector name) |
+| `PREFETCH_K` / `RERANK_CANDIDATES` | `20` / `20` | Candidates per search / sent to the reranker |
+| `RERANK_MODEL` | `rerank-v4.0-pro` | Cohere model |
+| `API_URL` (UI) | `http://localhost:8000` | Where the UI calls the API |
+
+To add a model to the `/chat` endpoint, edit `MODELS` in `apps/api/src/api/llm.py`.
+
+## Observability and evaluation
+
+**Tracing.** Every request is one LangSmith trace:
+
+- **`agent_pipeline`:** one step per graph node, with the router and agent LLM calls (token usage and prompt
+  version) and each tool call's embedding, retrieval and rerank steps.
+- **`rag_pipeline`:** one step per stage.
+
+Traces carry the `request_id` and, for the agent, the `thread_id`, so a conversation's turns are grouped together.
+
+```bash
+# .env
+LANGSMITH_API_KEY=...
+LANGSMITH_TRACING=true
+LANGSMITH_PROJECT=ai-eng
+```
+
+**Evaluation.** `apps/api/evals/evals_retriever.py` runs the RAG pipeline over the LangSmith dataset
+`rag_evaluation_dataset` and scores it with [ragas](https://docs.ragas.io), using `gpt-4.1-mini` as the judge:
+
+| Metric | Question it answers |
+|---|---|
+| Faithfulness | Is the answer supported by the retrieved products? |
+| Response relevancy | Does the answer address the question? |
+| Context precision (ID-based) | What share of the retrieved products are expected ones? |
+| Context recall (ID-based) | What share of the expected products were retrieved? |
+
+```bash
+make eval                                             # full dataset, uploaded as a LangSmith experiment
+make eval-quick                                       # first 10 examples, nothing uploaded
+make eval ARGS="--top-k 10 --experiment-prefix rag-top10"
+```
+
+Experiments record the model, retrieval settings and prompt version, so runs can be compared.
+
+## Testing
+
+```bash
+make test        # 24 tests, ~5 s; no API keys, Qdrant or Postgres needed
+```
+
+The tests in `apps/api/tests/` cover:
+
+- **Agent helpers:** tool-argument parsing and validation, tool descriptions, Gemini message mapping, and
+  reference grounding (invented IDs dropped).
+- **Graph logic, with the LLM stubbed:** the conversation-history window, the per-turn reset, routing, final-answer
+  handling and the iteration cap.
+- **HTTP layer:** `thread_id` round-trips, input validation and error status codes.
+
+## Project structure
+
+```
+apps/
+├── api/                              FastAPI backend (uv workspace member)
+│   ├── src/api/
+│   │   ├── app.py                    app setup, /health, /models, /chat
+│   │   ├── agents/
+│   │   │   ├── graph.py              LangGraph agent: intent router + ReAct loop, multi-turn
+│   │   │   ├── checkpointer.py       Postgres checkpointer (connection pool, created on first use)
+│   │   │   ├── tools.py              agent tools: get_formatted_item_context
+│   │   │   ├── rag.py                embeddings, hybrid retrieval, rerank, RAG pipeline
+│   │   │   ├── prompts/              versioned prompts: rag, intent_router, agent (YAML + Jinja)
+│   │   │   └── utils/                prompt loading, tool descriptions, Gemini helpers
+│   │   ├── api/                      routers (/agent, /rag), request/response models, middleware
+│   │   ├── core/config.py            settings from env / .env
+│   │   ├── ingest.py                 load products into Qdrant
+│   │   └── llm.py                    provider calls for /chat
+│   ├── evals/evals_retriever.py      ragas evaluation on LangSmith
+│   ├── tests/                        pytest suite
+│   └── Dockerfile
+└── ui/                               Streamlit app (+ Dockerfile)
+notebooks/                            step-by-step development, see below
+docs/images/                          README screenshots
+docker-compose.yml · Makefile · pyproject.toml (uv workspace) · uv.lock
+```
+
+`data/`, `qdrant_storage/` and `postgres_data/` are created locally and git-ignored.
+
+## Notebooks
+
+The app was built step by step in notebooks; each stage was then ported to `apps/api`.
+
+| Stage | Notebook | Topic |
+|---|---|---|
+| Basics | `pre/01-llm-apis` | OpenAI, Groq and Gemini APIs |
+| Week 1: RAG | `01-explore-amazon-dataset` | Explore and sample the Electronics data |
+| | `02-RAG_Preprocessing_Amazon` | Embed products (Gemini) and load them into Qdrant |
+| | `03-RAG_pipeline` | Retrieve, build the prompt, generate |
+| | `04-RAG_Evaluation`, `05-RAG_Evals` | Evaluation dataset and ragas metrics |
+| Week 2: retrieval | `01/02-Structured-Outputs` | instructor + pydantic answers with references |
+| | `03-Hybrid-Search` | Dense + BM25 collection with RRF |
+| | `04-Reranking` | Cohere reranking |
+| | `05-Prompt-Versioning` | Prompts as Jinja templates in YAML |
+| Week 3: agents | `01-Langraph` | LangGraph state, ToolNode, ReAct loop |
+| | `02-Query-Rewriting` | Query expansion, parallel retrieval with `Send` |
+| | `03-Router` | Intent router in front of the RAG graph |
+| | `04-Agent-SingleTurn` | Intent router + ReAct agent |
+| Week 4: memory | `01-MultiTurn-Agent` | Multi-turn agent with a Postgres checkpointer |
 
 ## Make targets
 
-`make up` · `make run` · `make down` · `make restart` · `make logs` · `make logs-api` · `make logs-ui` · `make shell-api` · `make shell-ui` · `make qdrant` · `make qdrant-down` · `make logs-qdrant` · `make eval` · `make eval-quick` · `make clean`
+| Target | Description |
+|---|---|
+| `make up` / `make run` | Build and start the whole stack (detached / attached) |
+| `make down` / `make restart` | Stop / restart the stack |
+| `make logs`, `make logs-api`, `make logs-ui` | Follow logs |
+| `make qdrant`, `make postgres` | Start only Qdrant / Postgres (`-down` variants stop them) |
+| `make test` | Unit tests |
+| `make eval`, `make eval-quick` | RAG evaluation (full / 10 examples, no upload) |
+| `make shell-api`, `make shell-ui` | Shell in a container |
+| `make clean` | Remove containers and local images |
 
-To add a model, edit `MODELS` in `apps/api/src/api/llm.py`.
+## Limitations and next steps
+
+- **Conversation restore:** a browser refresh starts a new UI session. The conversation is still saved in
+  Postgres, but the UI has no history endpoint to reload it yet.
+- **Streaming:** answers arrive in one response (about 10–30 s for agent turns); streaming would improve
+  perceived latency.
+- **Agent evaluation:** the ragas suite scores the RAG pipeline; agent-level evals (routing accuracy, tool use,
+  multi-turn follow-ups) are a natural next step.
+- **Catalog size:** the demo collection holds 1,000 products; ingestion is batch-based and idempotent, but a
+  larger catalog would call for async embedding and payload indexes on filter fields.
+
+---
+
+<div align="center">
+<sub>Data: <a href="https://amazon-reviews-2023.github.io/">Amazon Reviews 2023</a> (Hou et al., 2024).</sub>
+</div>

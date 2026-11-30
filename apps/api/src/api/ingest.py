@@ -57,10 +57,13 @@ def get_embeddings_batch(texts: list[str], batch_size: int = EMBED_BATCH) -> lis
     client = genai.Client(api_key=config.GEMINI_API_KEY)
     embeddings = []
     for start in range(0, len(texts), batch_size):
-        response = client.models.embed_content(
-            model=config.EMBEDDING_MODEL, contents=texts[start : start + batch_size]
-        )
-        embeddings.extend(e.values for e in response.embeddings)
+        batch: list = texts[start : start + batch_size]
+        response = client.models.embed_content(model=config.EMBEDDING_MODEL, contents=batch)
+        vectors = [e.values for e in response.embeddings or []]
+        # a missing vector would shift every following product onto the wrong embedding
+        if len(vectors) != len(batch) or not all(vectors):
+            raise RuntimeError(f"Gemini returned {len(vectors)} embeddings for {len(batch)} texts")
+        embeddings.extend(v for v in vectors if v)
         print(f"Embedded {len(embeddings)}/{len(texts)}")
     return embeddings
 

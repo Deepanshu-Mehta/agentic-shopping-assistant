@@ -1,9 +1,13 @@
 """Provider-specific LLM calls. No web framework code lives here."""
 
+from typing import cast
+
 from google import genai
 from google.genai import types
 from groq import Groq
+from groq.types.chat import ChatCompletionMessageParam as GroqMessage
 from openai import OpenAI
+from openai.types.chat import ChatCompletionMessageParam as OpenAIMessage
 
 from api.core.config import config
 from api.schemas import Message, Provider
@@ -51,7 +55,7 @@ def _groq(model_name: str, messages: list[Message], max_tokens: int) -> str:
     client = Groq(api_key=_require(config.GROQ_API_KEY, "GROQ_API_KEY"))
     response = client.chat.completions.create(
         model=model_name,
-        messages=[m.model_dump() for m in messages],
+        messages=cast(list[GroqMessage], [m.model_dump() for m in messages]),
         max_completion_tokens=max_tokens,
     )
     return response.choices[0].message.content or ""
@@ -61,7 +65,7 @@ def _openai(model_name: str, messages: list[Message], max_tokens: int) -> str:
     client = OpenAI(api_key=_require(config.OPENAI_API_KEY, "OPENAI_API_KEY"))
     response = client.chat.completions.create(
         model=model_name,
-        messages=[m.model_dump() for m in messages],
+        messages=cast(list[OpenAIMessage], [m.model_dump() for m in messages]),
         max_completion_tokens=max_tokens,
         reasoning_effort="minimal",
     )

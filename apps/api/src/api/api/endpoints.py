@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 rag_router = APIRouter(prefix="/rag", tags=["rag"])
 
 
-@rag_router.post("/chat")
+@rag_router.post("/chat", summary="Ask with RAG (one search, one answer)")
 def rag(request: Request, payload: RagRequest) -> RagResponse:
     try:
         result = rag_pipeline(
