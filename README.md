@@ -16,14 +16,19 @@ apps/
       llm.py      provider-specific LLM calls
       schemas.py  models for /chat
       agents/rag.py   RAG pipeline: embed, retrieve, build prompt, generate
+      agents/graph.py   LangGraph agent: intent router + ReAct loop over the retrieval tool
+      agents/tools.py   tools the agent can call (get_formatted_item_context)
       agents/prompts/rag.yaml   versioned RAG prompt (Jinja template)
+      agents/prompts/agent.yaml, intent_router.yaml   versioned agent and router prompts
       agents/utils/prompt_management.py   load + render prompts from YAML
+      agents/utils/utils.py   tool descriptions and Gemini helpers for the agent
       api/endpoints.py   POST /rag/chat
-      api/models.py      RAG request/response models
+      api/agents.py      POST /agent/chat
+      api/models.py      RAG and agent request/response models
       api/middlewares.py request logging + unique request ID
       ingest.py   embed products from a JSONL file into Qdrant
       core/config.py  settings loaded from env / .env
-  ui/    Streamlit product assistant (calls /rag/chat over HTTP)
+  ui/    Streamlit product assistant (calls /agent/chat or /rag/chat over HTTP)
 notebooks/
   pre/            LLM API experiments
   week1-RAG/
@@ -35,6 +40,11 @@ notebooks/
     03-Hybrid-Search.ipynb  hybrid collection (Gemini dense + BM25 sparse), RRF search
     04-Reranking.ipynb      rerank hybrid results with Cohere
     05-Prompt-Versioning.ipynb  prompts as Jinja templates in YAML files
+  week3/
+    01-Langraph.ipynb         LangGraph basics: state, tool node, ReAct loop
+    02-Query-Rewriting.ipynb  query expansion, sequential vs parallel retrieval (Send)
+    03-Router.ipynb           intent router in front of the parallel RAG graph
+    04-Agent-SingleTurn.ipynb intent router + ReAct agent (ported to agents/graph.py)
 data/             datasets (git-ignored, see "Dataset")
 qdrant_storage/   Qdrant data (git-ignored, created on first run)
 docker-compose.yml, Makefile
@@ -195,6 +205,7 @@ make eval ARGS="--top-k 10 --experiment-prefix rag-top10"
 | GET    | `/models` | Available providers and models |
 | POST   | `/chat`   | Send a conversation, get a reply |
 | POST   | `/rag/chat` | Ask a question about the products; returns `request_id`, `answer` and `references` |
+| POST   | `/agent/chat` | Same answer shape, from the agent; also returns `question_relevant` and `iterations` |
 
 ```json
 POST /chat
@@ -219,7 +230,24 @@ POST /rag/chat
 }
 ```
 
-The UI shows the answer and a card per referenced product.
+```json
+POST /agent/chat
+{ "question": "Suggest a laptop charger and tell me a joke" }
+
+-> {
+  "request_id": "...",
+  "answer": "Here are the laptop chargers available: ...\n\nI can't tell jokes, as I can only help with products in stock.",
+  "references": [ { "id": "B0...", "description": "...", "rating": 4.6, "price": 55.99, "image": "https://..." } ],
+  "question_relevant": true,
+  "iterations": 2
+}
+```
+
+The agent first routes the question: the product part goes to a ReAct agent that searches the
+catalog as many times as it needs (at most 4 agent LLM calls), other parts get a short note, and a
+question with no product part gets a clarifying reply without a search.
+
+The UI shows the answer and a card per referenced product. Pick **Agent** or **RAG** in the sidebar.
 
 Every request gets a unique ID (logged by the middleware and returned by `/rag/chat`).
 

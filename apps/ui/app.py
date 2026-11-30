@@ -6,13 +6,18 @@ import streamlit as st
 API_URL = os.getenv("API_URL", "http://localhost:8000")
 TOP_K = 5
 
+# Agent: intent router + ReAct agent with a retrieval tool (/agent/chat)
+# RAG:   one retrieval + one LLM call (/rag/chat)
+MODES = {"Agent": "/agent/chat", "RAG": "/rag/chat"}
 
-def rag_chat(question: str, top_k: int = TOP_K) -> dict:
+
+def ask(question: str, mode: str = "Agent", top_k: int = TOP_K) -> dict:
     """Returns {"answer": str, "references": [{id, description, rating, price, image}, ...]}."""
+    payload = {"question": question} if mode == "Agent" else {"question": question, "top_k": top_k}
     r = httpx.post(
-        f"{API_URL}/rag/chat",
-        json={"question": question, "top_k": top_k},
-        timeout=120,
+        f"{API_URL}{MODES[mode]}",
+        json=payload,
+        timeout=180,  # the agent can make several LLM and tool calls
     )
     if r.is_error:
         try:
@@ -50,6 +55,13 @@ st.set_page_config(page_title="Product Assistant", initial_sidebar_state="collap
 st.title("Product Assistant")
 st.caption("Ask about the products in stock. Answers come from the product catalog.")
 
+with st.sidebar:
+    mode = st.radio(
+        "Mode",
+        list(MODES),
+        help="Agent: routes the question and searches as many times as it needs. RAG: one search, one answer.",
+    )
+
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
@@ -67,7 +79,7 @@ if prompt := st.chat_input("Ask something..."):
         references = []
         try:
             with st.spinner("Thinking..."):
-                result = rag_chat(prompt)
+                result = ask(prompt, mode)
             reply = result.get("answer") or "(empty response)"
             references = result.get("references", [])
         except Exception as e:

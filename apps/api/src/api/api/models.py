@@ -33,3 +33,19 @@ class RagResponse(BaseModel):
         default_factory=list,
         description="Products the answer used. Only products that were actually retrieved are included.",
     )
+
+
+class AgentRequest(BaseModel):
+    question: str = Field(
+        min_length=1,
+        description="The user's question. Parts that are not about products in stock get a short note instead of an answer.",
+    )
+
+
+class AgentResponse(RagResponse):
+    question_relevant: bool = Field(
+        description="False if no part of the question was about products in stock; the answer is then a clarification."
+    )
+    iterations: int = Field(
+        description="How many times the agent called the LLM (each call can ask for tool calls)."
+    )
