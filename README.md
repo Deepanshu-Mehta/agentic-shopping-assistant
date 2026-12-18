@@ -440,6 +440,9 @@ docker-compose.yml · Makefile · pyproject.toml (uv workspace) · uv.lock
 ## Notebooks
 
 The app was built step by step in notebooks; each stage was then ported to `apps/api`.
+Notebooks are committed without outputs (run them to see results). An [nbstripout](https://github.com/kynan/nbstripout)
+git filter clears outputs on commit while keeping them in your local copy; enable it once per clone with
+`uv run nbstripout --install --attributes .gitattributes`.
 
 | Stage | Notebook | Topic |
 |---|---|---|

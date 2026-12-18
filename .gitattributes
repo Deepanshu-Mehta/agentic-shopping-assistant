@@ -1,0 +1,9 @@
+# Notebooks are committed without outputs: the nbstripout filter clears outputs and execution counts
+# when a notebook is staged, so local copies keep their results but the repo stays small.
+# Set it up once per clone:  uv run nbstripout --install --attributes .gitattributes
+*.ipynb filter=nbstripout
+*.ipynb diff=ipynb
+
+# The notebooks are the step-by-step learning path, not the application code:
+# keep them out of GitHub's language statistics (the app lives in apps/).
+notebooks/** linguist-documentation
