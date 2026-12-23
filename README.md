@@ -48,6 +48,8 @@ built with hybrid retrieval, reranking and a LangGraph agent.**
   (*"a laptop charger and a joke"*) answer the product part and add a short note about the rest.
 - **Hybrid retrieval:** dense Gemini embeddings plus sparse BM25 in Qdrant, fused with Reciprocal Rank Fusion,
   then reranked by Cohere.
+- **Customer reviews:** a second tool searches 30.9k reviews, filtered to the products the agent found, so it can
+  answer *"what do customers complain about?"* from what reviewers actually wrote.
 - **Grounded answers:** structured outputs (instructor + pydantic). Every referenced product must come from
   a search result, so invented IDs are dropped, and each reference gets its rating, price and image for the UI.
 - **Prompts as versioned YAML:** Jinja templates with version metadata, recorded on every trace.
@@ -81,15 +83,16 @@ flowchart TB
         api["Routers<br/><sub>validation · errors</sub>"]
         api --> agent["LangGraph agent<br/><sub>intent router + ReAct loop</sub>"]
         api --> rag["RAG pipeline<br/><sub>one search, one answer</sub>"]
-        agent --> tool["Retrieval tool"]
-        tool --> retrieval["Hybrid search + rerank"]
+        agent --> tool["Agent tools<br/><sub>products · reviews</sub>"]
+        tool --> retrieval["Product search<br/><sub>hybrid + rerank</sub>"]
+        tool --> reviews["Review search<br/><sub>filtered by product</sub>"]
         rag --> retrieval
     end
 
     subgraph services["Data and model services"]
         direction LR
         gemini["Gemini<br/><sub>3.5 Flash · embeddings</sub>"]
-        qdrant[("Qdrant<br/><sub>dense + BM25 vectors</sub>")]
+        qdrant[("Qdrant<br/><sub>products · reviews</sub>")]
         cohere["Cohere<br/><sub>rerank-v4.0-pro</sub>"]
         postgres[("Postgres<br/><sub>conversation checkpoints</sub>")]
         langsmith["LangSmith<br/><sub>traces</sub>"]
@@ -99,6 +102,7 @@ flowchart TB
     rag --> gemini
     retrieval --> qdrant
     retrieval --> cohere
+    reviews --> qdrant
     agent <--> postgres
     backend -. traces .-> langsmith
 ```
@@ -125,7 +129,7 @@ sequenceDiagram
     participant PG as Postgres
     participant R as Intent router
     participant A as Agent (ReAct)
-    participant T as Search tool
+    participant T as Tools
 
     UI->>API: POST /agent/chat {question, thread_id}
     API->>PG: load the thread's saved state
@@ -134,8 +138,8 @@ sequenceDiagram
     loop until a final answer (max 4 LLM calls)
         API->>A: history + query + this turn's tool results
         A-->>API: tool calls, or the answer with references
-        API->>T: hybrid search + rerank
-        T-->>API: products (ID, rating, price, description)
+        API->>T: product search, or review search for products found
+        T-->>API: products (ID, rating, price, description) or reviews (product ID, stars, text)
     end
     API->>PG: save the turn
     API-->>UI: {answer, references, thread_id}
@@ -157,7 +161,12 @@ flowchart LR
 
 - **Dense** matching finds products by meaning; **sparse** (BM25) matching catches exact brands and model numbers.
 - Without `COHERE_API_KEY`, or if Cohere fails, the hybrid order is kept, so the assistant still answers.
-- The same functions (`agents/rag.py`) serve both the RAG endpoint and the agent's tool.
+- The same functions (`agents/rag.py`) serve both the RAG endpoint and the agent's product tool.
+
+**Reviews** live in their own collection: one point per review, with a dense Gemini vector and a `parent_asin`
+payload index. `get_formatted_reviews_context(query, item_list)` searches only the reviews of the given product IDs,
+so it always runs after a product search (or on products from earlier in the conversation). Each review line starts
+with its product ID, like a product line, so the product cards keep working.
 
 ### Intent router
 
@@ -178,6 +187,10 @@ Several tool calls can run in one turn (one search per product in *"earphones an
 run, their results go back to the agent, and it repeats until it answers. At most 4 agent LLM calls are made;
 on the last one the agent must answer with what it has. A follow-up about products already shown is answered
 from the earlier search results, without searching again.
+
+Questions about what customers say take two tool steps: *"earbuds for running: what do customers complain about?"*
+searches products, then the reviews of those products, then answers. A follow-up such as *"what do reviewers say
+about the battery of the first one?"* goes straight to the review search with the earlier product ID.
 
 Gemini-specific details are handled in `agents/utils/utils.py`. Tool arguments come back as a JSON string, which
 is validated, and invalid JSON is sent back to the LLM to fix. Messages are mapped to Gemini's `user` and
@@ -286,6 +299,12 @@ This creates the hybrid collection (dense + sparse vectors and a `parent_asin` i
 line numbers, so re-running updates the same points. Product text is `title + features`, because most items have
 an empty description.
 
+The **reviews collection** for the reviews tool is built by `notebooks/week4/02-MultipleTools.ipynb` from the
+reviews of the same 1,000 products (`data/Electronics_2022_2023_with_mainCategory_rating_100_sample_1000.jsonl`):
+it drops one-word reviews and duplicates, keeps the 50 most helpful reviews per product (about 31k), embeds
+them with Gemini and bulk-uploads them with indexing paused. Without this collection the agent still works; the
+reviews tool replies that reviews are not available.
+
 ## API reference
 
 | Method | Path | Description |
@@ -351,6 +370,7 @@ Settings are read from the environment or `.env` (`apps/api/src/api/core/config.
 | `OPENAI_API_KEY`, `GROQ_API_KEY` | | `/chat` providers; OpenAI is also the eval judge |
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant (Compose sets `http://qdrant:6333`) |
 | `QDRANT_COLLECTION` | `Amazon-items-collection-01-hybrid-search` | Product collection |
+| `QDRANT_REVIEWS_COLLECTION` | `Amazon-items-collection-01-reviews` | Review collection (reviews tool) |
 | `POSTGRES_PASSWORD` | | **Required for the agent.** Password of the Compose Postgres, kept out of the URL |
 | `POSTGRES_URI` | `postgresql://langgraph_user@localhost:5433/langgraph_db` | Conversation store (Compose sets the in-network URL) |
 | `GENERATION_MODEL` | `gemini-3.5-flash` | LLM for router, agent and RAG |
@@ -399,7 +419,7 @@ Experiments record the model, retrieval settings and prompt version, so runs can
 ## Testing
 
 ```bash
-make test        # 26 tests, ~5 s; no API keys, Qdrant or Postgres needed
+make test        # 31 tests, ~5 s; no API keys, Qdrant or Postgres needed
 ```
 
 The tests in `apps/api/tests/` cover:
@@ -408,6 +428,8 @@ The tests in `apps/api/tests/` cover:
   reference grounding (invented IDs dropped).
 - **Graph logic, with the LLM stubbed:** the conversation-history window, the per-turn reset, routing, final-answer
   handling and the iteration cap.
+- **Reviews tool:** argument cleanup and limits, one line per review (a review can't inject a product line),
+  a missing collection, and product references from review results.
 - **Conversation store:** a missing `POSTGRES_PASSWORD` fails fast, and the password is never put in the URL or
   in the error returned to the client.
 - **HTTP layer:** `thread_id` round-trips, input validation and error status codes.
@@ -422,7 +444,7 @@ apps/
 │   │   ├── agents/
 │   │   │   ├── graph.py              LangGraph agent: intent router + ReAct loop, multi-turn
 │   │   │   ├── checkpointer.py       Postgres checkpointer (connection pool, created on first use)
-│   │   │   ├── tools.py              agent tools: get_formatted_item_context
+│   │   │   ├── tools.py              agent tools: product search, review search
 │   │   │   ├── rag.py                embeddings, hybrid retrieval, rerank, RAG pipeline
 │   │   │   ├── prompts/              versioned prompts: rag, intent_router, agent (YAML + Jinja)
 │   │   │   └── utils/                prompt loading, tool descriptions, Gemini helpers
@@ -463,7 +485,8 @@ git filter clears outputs on commit while keeping them in your local copy; enabl
 | | `02-Query-Rewriting` | Query expansion, parallel retrieval with `Send` |
 | | `03-Router` | Intent router in front of the RAG graph |
 | | `04-Agent-SingleTurn` | Intent router + ReAct agent |
-| Week 4: memory | `01-MultiTurn-Agent` | Multi-turn agent with a Postgres checkpointer |
+| Week 4: memory, tools | `01-MultiTurn-Agent` | Multi-turn agent with a Postgres checkpointer |
+| | `02-MultipleTools` | Reviews collection and the reviews search tool |
 
 ## Make targets
 

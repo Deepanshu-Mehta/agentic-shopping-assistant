@@ -15,6 +15,8 @@ class Config(BaseSettings):
     QDRANT_URL: str = "http://localhost:6333"
     # hybrid collection: dense vector named EMBEDDING_MODEL + sparse vector named SPARSE_VECTOR_NAME
     QDRANT_COLLECTION: str = "Amazon-items-collection-01-hybrid-search"
+    # customer reviews (dense vectors + parent_asin), built by notebooks/week4/02-MultipleTools.ipynb
+    QDRANT_REVIEWS_COLLECTION: str = "Amazon-items-collection-01-reviews"
     EMBEDDING_MODEL: str = "gemini-embedding-001"  # also the dense vector's name in Qdrant
     EMBEDDING_DIM: int = 3072  # must match the Qdrant collection's vector size
     SPARSE_MODEL: str = "Qdrant/bm25"  # fastembed model for keyword (BM25) vectors
