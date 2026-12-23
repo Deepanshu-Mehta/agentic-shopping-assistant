@@ -1,4 +1,10 @@
-from pydantic import BaseModel, Field
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field, model_validator
+
+# conversation IDs: from /agent/chat, or chosen by the client
+THREAD_ID_PATTERN = r"^[A-Za-z0-9_.:-]+$"
 
 
 class RagRequest(BaseModel):
@@ -44,7 +50,7 @@ class AgentRequest(BaseModel):
         default=None,
         min_length=1,
         max_length=128,
-        pattern=r"^[A-Za-z0-9_.:-]+$",
+        pattern=THREAD_ID_PATTERN,
         description="Conversation to continue (from a previous response). Leave empty to start a new conversation.",
     )
 
@@ -59,3 +65,44 @@ class AgentResponse(RagResponse):
     iterations: int = Field(
         description="How many times the agent called the LLM (each call can ask for tool calls)."
     )
+    trace_id: str | None = Field(
+        default=None,
+        description="LangSmith trace of this answer: send it to /submit_feedback to rate the answer. "
+        "Empty when tracing is off.",
+    )
+
+
+class FeedbackRequest(BaseModel):
+    trace_id: UUID = Field(description="trace_id from the /agent/chat response: the answer being rated.")
+    feedback_score: Literal[0, 1] | None = Field(
+        default=None,
+        description="1 if the answer was helpful (thumbs up), 0 if not (thumbs down). "
+        "Leave empty to send only feedback_text.",
+    )
+    feedback_text: str = Field(
+        default="",
+        max_length=2000,
+        description="Optional comment, e.g. what was wrong with the answer.",
+    )
+    thread_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        pattern=THREAD_ID_PATTERN,
+        description="Conversation the answer belongs to; stored with the feedback.",
+    )
+    feedback_source_type: Literal["api", "model"] = Field(
+        default="api",
+        description='Who gives the feedback: "api" for people using the app, "model" for an automated judge.',
+    )
+
+    @model_validator(mode="after")
+    def score_or_text(self) -> "FeedbackRequest":
+        if self.feedback_score is None and not self.feedback_text.strip():
+            raise ValueError("send feedback_score, feedback_text or both")
+        return self
+
+
+class FeedbackResponse(BaseModel):
+    request_id: str = Field(description="Unique ID of this request. It also appears in the server logs.")
+    status: Literal["recorded"] = Field(description="The feedback was saved on the answer's LangSmith trace.")

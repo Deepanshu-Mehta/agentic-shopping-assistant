@@ -50,6 +50,8 @@ built with hybrid retrieval, reranking and a LangGraph agent.**
   then reranked by Cohere.
 - **Customer reviews:** a second tool searches 30.9k reviews, filtered to the products the agent found, so it can
   answer *"what do customers complain about?"* from what reviewers actually wrote.
+- **User feedback:** thumbs up/down and a comment under every agent answer, saved on that answer's LangSmith
+  trace (the intent router records each turn's trace ID), so low-rated answers can be found and debugged.
 - **Grounded answers:** structured outputs (instructor + pydantic). Every referenced product must come from
   a search result, so invented IDs are dropped, and each reference gets its rating, price and image for the UI.
 - **Prompts as versioned YAML:** Jinja templates with version metadata, recorded on every trace.
@@ -65,6 +67,11 @@ built with hybrid retrieval, reranking and a LangGraph agent.**
 | <img src="docs/images/ui-intent-router.png" alt="Off-topic question gets a clarification" width="430"> | <img src="docs/images/ui-mixed-question.png" alt="Product part answered, note about the joke, product cards" width="430"> |
 | An off-topic question gets a clarification with no search; the product question that follows is answered. | The product part is answered with product cards; *"I can't tell jokes…"* is added at the end. |
 
+| User feedback |
+|:---:|
+| <img src="docs/images/ui-feedback.png" alt="Thumbs up/down and a comment box under an agent answer" width="510"> |
+| Thumbs up/down and a comment under every agent answer, saved on that answer's LangSmith trace. |
+
 <details>
 <summary><b>API docs (Swagger UI)</b></summary>
 <br>
@@ -75,7 +82,7 @@ built with hybrid retrieval, reranking and a LangGraph agent.**
 
 ```mermaid
 flowchart TB
-    user(["👤 User"]) --> ui["Streamlit UI<br/><sub>keeps thread_id</sub>"]
+    user(["👤 User"]) --> ui["Streamlit UI<br/><sub>keeps thread_id · thumbs feedback</sub>"]
     ui -- "/agent/chat<br/>/rag/chat" --> api
 
     subgraph backend["API service (FastAPI)"]
@@ -95,7 +102,7 @@ flowchart TB
         qdrant[("Qdrant<br/><sub>products · reviews</sub>")]
         cohere["Cohere<br/><sub>rerank-v4.0-pro</sub>"]
         postgres[("Postgres<br/><sub>conversation checkpoints</sub>")]
-        langsmith["LangSmith<br/><sub>traces</sub>"]
+        langsmith["LangSmith<br/><sub>traces · feedback</sub>"]
     end
 
     agent --> gemini
@@ -104,7 +111,7 @@ flowchart TB
     retrieval --> cohere
     reviews --> qdrant
     agent <--> postgres
-    backend -. traces .-> langsmith
+    backend -. traces, feedback .-> langsmith
 ```
 
 ### Agent graph
@@ -142,7 +149,11 @@ sequenceDiagram
         T-->>API: products (ID, rating, price, description) or reviews (product ID, stars, text)
     end
     API->>PG: save the turn
-    API-->>UI: {answer, references, thread_id}
+    API-->>UI: {answer, references, thread_id, trace_id}
+    opt the user rates the answer
+        UI->>API: POST /submit_feedback {trace_id, feedback_score, feedback_text}
+        API-->>UI: {status: "recorded"}
+    end
 ```
 
 ## How it works
@@ -310,6 +321,7 @@ reviews tool replies that reviews are not available.
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/agent/chat` | Ask the agent. Send `thread_id` to continue a conversation. |
+| `POST` | `/submit_feedback` | Rate an agent answer (thumbs up/down and/or a comment) by its `trace_id`. |
 | `POST` | `/rag/chat` | Single-shot RAG: one search, one answer. |
 | `POST` | `/chat` | Plain LLM chat over OpenAI, Groq or Gemini. |
 | `GET` | `/models` | Available providers and models. |
@@ -331,7 +343,8 @@ curl -s -X POST localhost:8000/agent/chat -H 'content-type: application/json' \
     { "id": "B0BN48FNT5", "description": "AOTONOK Wireless Earbud ...", "rating": 4.2, "price": 25.99, "image": "https://..." }
   ],
   "question_relevant": true,
-  "iterations": 2
+  "iterations": 2,
+  "trace_id": "01a2a1b2-7ba0-70c0-ab3a-1b36d46b91cb"
 }
 ```
 
@@ -346,7 +359,17 @@ curl -s -X POST localhost:8000/agent/chat -H 'content-type: application/json' \
 | `references` | Products the answer used: only products a search actually returned, with catalog rating, price and image. |
 | `question_relevant` | `false` when no part of the question was about products; the answer is then a clarification. |
 | `iterations` | Number of agent LLM calls in this turn. |
+| `trace_id` | LangSmith trace of this answer, for `/submit_feedback`. `null` when tracing is off. |
 | `request_id` | Unique per request; also in the server logs and the LangSmith trace. |
+
+**Rate an answer** with its `trace_id`. Send a score, a comment, or both:
+
+```bash
+curl -s -X POST localhost:8000/submit_feedback -H 'content-type: application/json' \
+  -d '{"trace_id": "01a2a1b2-...", "feedback_score": 0, "feedback_text": "Prices were wrong", "thread_id": "902d801a..."}'
+```
+
+`feedback_score` is `1` (helpful) or `0` (not helpful). The response is `{"request_id": "...", "status": "recorded"}`.
 
 **`/rag/chat`** takes `{"question": "...", "top_k": 5}` (`top_k` 1–20) and returns `request_id`, `answer` and
 `references`.
@@ -356,7 +379,7 @@ curl -s -X POST localhost:8000/agent/chat -H 'content-type: application/json' \
 | `400` | Missing API key (e.g. `GEMINI_API_KEY`) |
 | `422` | Invalid request (empty question, malformed `thread_id`, `top_k` out of range) |
 | `502` | Upstream provider failure (Gemini, Cohere, Qdrant) |
-| `503` | Conversation database (Postgres) unavailable (`/agent/chat` only) |
+| `503` | Conversation database (Postgres) unavailable (`/agent/chat`), or LangSmith not configured (`/submit_feedback`) |
 
 ## Configuration
 
@@ -398,6 +421,21 @@ LANGSMITH_TRACING=true
 LANGSMITH_PROJECT=ai-eng
 ```
 
+**User feedback.** Each agent turn is one trace. The intent router, the first node of every turn, records the
+trace ID, and `/agent/chat` returns it. The UI shows thumbs up/down and a comment box under each answer, and
+`/submit_feedback` saves them on that trace as two feedback records:
+
+| Key | Content |
+|---|---|
+| `thumbs` | score `1` (helpful) or `0` (not helpful) |
+| `comment` | the user's text |
+
+Each record has one fixed ID per answer, derived from the trace ID. A changed vote or a new comment updates the
+record instead of adding another, so each answer's vote counts once. The feedback also stores the `thread_id`
+and `request_id`. In LangSmith you can then filter traces by `thumbs = 0` and open the failing turns with their
+full context: router decision, tool calls, retrieved products. Without LangSmith, answers have no trace ID: the
+UI hides the buttons and `/submit_feedback` returns 503.
+
 **Evaluation.** `apps/api/evals/evals_retriever.py` runs the RAG pipeline over the LangSmith dataset
 `rag_evaluation_dataset` and scores it with [ragas](https://docs.ragas.io), using `gpt-4.1-mini` as the judge:
 
@@ -419,7 +457,7 @@ Experiments record the model, retrieval settings and prompt version, so runs can
 ## Testing
 
 ```bash
-make test        # 31 tests, ~5 s; no API keys, Qdrant or Postgres needed
+make test        # 48 tests, ~5 s; no API keys, Qdrant, Postgres or LangSmith needed
 ```
 
 The tests in `apps/api/tests/` cover:
@@ -432,7 +470,9 @@ The tests in `apps/api/tests/` cover:
   a missing collection, and product references from review results.
 - **Conversation store:** a missing `POSTGRES_PASSWORD` fails fast, and the password is never put in the URL or
   in the error returned to the client.
-- **HTTP layer:** `thread_id` round-trips, input validation and error status codes.
+- **User feedback:** the router records the turn's trace ID; thumbs down (score 0) is saved; a changed vote or
+  new comment updates the same record; feedback is refused without LangSmith.
+- **HTTP layer:** `thread_id` and `trace_id` round-trips, input validation and error status codes.
 
 ## Project structure
 
@@ -448,7 +488,8 @@ apps/
 │   │   │   ├── rag.py                embeddings, hybrid retrieval, rerank, RAG pipeline
 │   │   │   ├── prompts/              versioned prompts: rag, intent_router, agent (YAML + Jinja)
 │   │   │   └── utils/                prompt loading, tool descriptions, Gemini helpers
-│   │   ├── api/                      routers (/agent, /rag), request/response models, middleware
+│   │   ├── api/                      routers (/agent, /rag, /submit_feedback), request/response models, middleware
+│   │   │   └── processors/           submit_feedback: user feedback on LangSmith traces
 │   │   ├── core/config.py            settings from env / .env
 │   │   ├── ingest.py                 load products into Qdrant
 │   │   └── llm.py                    provider calls for /chat
@@ -485,8 +526,9 @@ git filter clears outputs on commit while keeping them in your local copy; enabl
 | | `02-Query-Rewriting` | Query expansion, parallel retrieval with `Send` |
 | | `03-Router` | Intent router in front of the RAG graph |
 | | `04-Agent-SingleTurn` | Intent router + ReAct agent |
-| Week 4: memory, tools | `01-MultiTurn-Agent` | Multi-turn agent with a Postgres checkpointer |
+| Week 4: memory, tools, feedback | `01-MultiTurn-Agent` | Multi-turn agent with a Postgres checkpointer |
 | | `02-MultipleTools` | Reviews collection and the reviews search tool |
+| | `03-Human-Feedback` | Attach feedback (score, comment) to a LangSmith trace |
 
 ## Make targets
 
@@ -508,7 +550,10 @@ git filter clears outputs on commit while keeping them in your local copy; enabl
 - **Streaming:** answers arrive in one response (about 10–30 s for agent turns); streaming would improve
   perceived latency.
 - **Agent evaluation:** the ragas suite scores the RAG pipeline; agent-level evals (routing accuracy, tool use,
-  multi-turn follow-ups) are a natural next step.
+  multi-turn follow-ups) are a natural next step. Thumbs-down answers are a ready source of test cases: they can
+  be added from LangSmith to an evaluation dataset.
+- **Anonymous feedback:** there are no user accounts, so anyone who has an answer's `trace_id` can rate it.
+  Trace IDs are hard-to-guess UUIDs, and only the client that asked the question receives one.
 - **Catalog size:** the demo collection holds 1,000 products; ingestion is batch-based and idempotent, but a
   larger catalog would call for async embedding and payload indexes on filter fields.
 

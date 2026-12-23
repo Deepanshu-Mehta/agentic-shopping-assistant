@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException
 from api.agents.checkpointer import close_checkpointer
 from api.api.agents import agent_router
 from api.api.endpoints import rag_router
+from api.api.feedback import feedback_router
 from api.api.middlewares import log_requests
 from api.llm import MODELS, MissingAPIKeyError, run_llm
 from api.schemas import ChatRequest, ChatResponse, ModelsResponse
@@ -29,6 +30,7 @@ app = FastAPI(
     description=(
         "Shopping assistant over an Amazon Electronics catalog. "
         "`/agent/chat`: multi-turn LangGraph agent (intent router + ReAct tool use, conversations saved per `thread_id`). "
+        "`/submit_feedback`: rate an agent answer; saved on its LangSmith trace. "
         "`/rag/chat`: single-shot RAG (hybrid search + rerank + Gemini). "
         "`/chat`: plain LLM chat over OpenAI, Groq or Gemini."
     ),
@@ -38,6 +40,7 @@ app = FastAPI(
 app.middleware("http")(log_requests)
 app.include_router(rag_router)
 app.include_router(agent_router)
+app.include_router(feedback_router)
 
 
 @app.get("/health", tags=["system"], summary="Liveness check")

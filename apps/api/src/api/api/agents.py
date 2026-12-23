@@ -37,4 +37,5 @@ def agent_chat(request: Request, payload: AgentRequest) -> AgentResponse:
         references=result["references"],
         question_relevant=result["question_relevant"],
         iterations=result["iterations"],
+        trace_id=result.get("trace_id"),
     )

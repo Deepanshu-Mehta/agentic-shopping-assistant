@@ -9,6 +9,10 @@ the agent answers it with a ReAct loop over the retrieval tool in tools.py.
 
 Conversations are saved in Postgres per thread_id (checkpointer.py): each request sends only the new
 question, and the router and agent see the earlier turns, so follow-ups like "which of them is cheaper?" work.
+
+Each turn is one LangSmith trace. The intent router (the first node of every turn) records its trace_id, which
+run_agent returns, so the user's feedback on the answer can be attached to it
+(api/api/processors/submit_feedback.py).
 """
 
 import logging
@@ -103,6 +107,8 @@ class State(BaseModel):
     final_answer: bool = False
     # no `add` reducer: each turn replaces the references (with `add` they would pile up across turns)
     references: List[RAGUsedContext] = []
+    # LangSmith trace of this turn, set by the intent router; None when tracing is off
+    trace_id: str | None = None
 
 
 # our own classes in the state, allowed to be loaded back from a checkpoint
@@ -252,7 +258,16 @@ TURN_RESET = {
 }
 
 
+def current_trace_id() -> str | None:
+    """ID of the LangSmith trace this code runs in: the root run of the current turn (agent_pipeline).
+    None when tracing is off, so there is nothing to attach feedback to."""
+    run = get_current_run_tree()
+    return str(run.trace_id) if run else None
+
+
 def intent_router_node(state: State) -> dict:
+    # first node of every turn: record the turn's trace, so the user's feedback can be attached to it
+    trace_id = current_trace_id()
     # the question is the last user message (a dict or a HumanMessage); everything before it is history
     start = current_turn_start(state.messages)
     question = message_text(state.messages[start])
@@ -267,6 +282,7 @@ def intent_router_node(state: State) -> dict:
             "question_relevant": False,
             "clarification": response.answer,
             "answer": response.answer,
+            "trace_id": trace_id,
         }
 
     return {
@@ -275,6 +291,7 @@ def intent_router_node(state: State) -> dict:
         # if the model marks the question relevant but leaves relevant_query empty, use the whole question
         "relevant_query": response.relevant_query.strip() or question,
         "clarification": response.answer,
+        "trace_id": trace_id,
     }
 
 
@@ -420,8 +437,9 @@ def run_agent(question: str, thread_id: str | None = None, metadata: dict | None
     """Answer one question in a conversation.
 
     thread_id: the conversation to continue; None starts a new one (its id is returned).
-    Returns {"thread_id", "question", "answer", "references", "question_relevant", "iterations"},
-    where each reference has id, description, rating, price and image (same shape as rag_pipeline)."""
+    Returns {"thread_id", "question", "answer", "references", "question_relevant", "iterations", "trace_id"},
+    where each reference has id, description, rating, price and image (same shape as rag_pipeline), and
+    trace_id is this turn's LangSmith trace (for user feedback; None when tracing is off)."""
     # fail fast with a clear 400 instead of a provider error (502)
     if not config.GEMINI_API_KEY:
         raise MissingAPIKeyError("GEMINI_API_KEY is not set")
@@ -458,4 +476,5 @@ def run_agent(question: str, thread_id: str | None = None, metadata: dict | None
         "references": build_references(references, products),
         "question_relevant": result.get("question_relevant", False),
         "iterations": result.get("iteration", 0),
+        "trace_id": result.get("trace_id"),
     }

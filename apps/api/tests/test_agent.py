@@ -261,6 +261,24 @@ def test_intent_router_node_resets_the_turn(monkeypatch):
     assert set(TURN_RESET) <= set(update)
     # a clarification is saved as the assistant's reply, so the next turn sees it
     assert update["messages"][0].content == "What do you need?"
+    assert update["trace_id"] is None  # tracing is off in the tests
+
+
+def test_intent_router_node_records_the_turns_trace(monkeypatch):
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from api.agents.graph import IntentRouterResponse
+
+    trace_id = UUID("019c2f4e-8a7b-7c3d-9e1f-2a3b4c5d6e7f")
+    monkeypatch.setattr(graph, "get_current_run_tree", lambda: SimpleNamespace(trace_id=trace_id))
+    monkeypatch.setattr(
+        graph,
+        "route_user_intent",
+        lambda query, history: IntentRouterResponse(question_relevant=True, relevant_query="cables", answer=""),
+    )
+    update = graph.intent_router_node(State(messages=[HumanMessage("cables?")]))
+    assert update["trace_id"] == str(trace_id)
 
 
 # --- agent node (LLM stubbed) --------------------------------------------------------------------------------
