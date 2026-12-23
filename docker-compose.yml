@@ -11,7 +11,8 @@ services:
     environment:
       QDRANT_URL: http://qdrant:6333   # service name on the compose network
       # agent conversations; inside the network Postgres listens on 5432
-      POSTGRES_URI: postgresql://langgraph_user:langgraph_password@postgres:5432/langgraph_db
+      # no password in the URL: the API reads POSTGRES_PASSWORD from .env (env_file above)
+      POSTGRES_URI: postgresql://langgraph_user@postgres:5432/langgraph_db
     depends_on:
       - qdrant
       - postgres
@@ -56,11 +57,14 @@ services:
     image: postgres:16-alpine
     container_name: ai-eng-postgres
     ports:
-      - "5433:5432"   # local:container (5433 locally so it doesn't clash with a local Postgres)
+      # local:container (5433 locally so it doesn't clash with a local Postgres);
+      # 127.0.0.1 = reachable only from this machine, not from other devices on the network
+      - "127.0.0.1:5433:5432"
     environment:
       POSTGRES_DB: langgraph_db
       POSTGRES_USER: langgraph_user
-      POSTGRES_PASSWORD: langgraph_password
+      # from .env (compose reads it for ${...}); only used when postgres_data is first created
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - ./postgres_data:/var/lib/postgresql/data   # persisted conversations

@@ -42,14 +42,22 @@ def get_checkpointer(allowed_types: list[type]) -> PostgresSaver:
     with _lock:
         if _checkpointer is not None:  # another request created it while we waited
             return _checkpointer
+        if not config.POSTGRES_PASSWORD:
+            raise CheckpointerUnavailableError("POSTGRES_PASSWORD is not set: add it to .env (see .env.example)")
 
         pool: ConnectionPool[Connection[DictRow]] = ConnectionPool(
             config.POSTGRES_URI,
             min_size=1,
             max_size=10,
             timeout=CONNECT_TIMEOUT,
-            # same connection settings as PostgresSaver.from_conn_string
-            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+            kwargs={
+                # passed separately, not in the URL: no URL encoding needed for special characters
+                "password": config.POSTGRES_PASSWORD,
+                # same connection settings as PostgresSaver.from_conn_string
+                "autocommit": True,
+                "prepare_threshold": 0,
+                "row_factory": dict_row,
+            },
             open=False,
         )
         try:
@@ -61,7 +69,7 @@ def get_checkpointer(allowed_types: list[type]) -> PostgresSaver:
             checkpointer.setup()  # creates / migrates the checkpoint tables; safe to run again
         except Exception as e:
             pool.close()
-            # don't put POSTGRES_URI in the message: it contains the password
+            # don't put the connection details in the message: it is returned to the client
             raise CheckpointerUnavailableError(
                 f"Can't connect to the conversation database (POSTGRES_URI): {type(e).__name__}"
             ) from e

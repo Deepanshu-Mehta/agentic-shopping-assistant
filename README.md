@@ -234,7 +234,8 @@ Gemini (required), Cohere (optional, enables reranking) and LangSmith (optional,
 ```bash
 git clone https://github.com/Deepanshu-Mehta/agentic-shopping-assistant.git
 cd agentic-shopping-assistant
-cp .env.example .env          # add GEMINI_API_KEY, optionally COHERE_API_KEY and LANGSMITH_*
+cp .env.example .env          # add GEMINI_API_KEY and a POSTGRES_PASSWORD (any value),
+                              # optionally COHERE_API_KEY and LANGSMITH_*
 make up                       # builds and starts API, UI, Qdrant and Postgres
 ```
 
@@ -350,7 +351,8 @@ Settings are read from the environment or `.env` (`apps/api/src/api/core/config.
 | `OPENAI_API_KEY`, `GROQ_API_KEY` | | `/chat` providers; OpenAI is also the eval judge |
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant (Compose sets `http://qdrant:6333`) |
 | `QDRANT_COLLECTION` | `Amazon-items-collection-01-hybrid-search` | Product collection |
-| `POSTGRES_URI` | `postgresql://langgraph_user:…@localhost:5433/langgraph_db` | Conversation store (Compose sets the in-network URL) |
+| `POSTGRES_PASSWORD` | | **Required for the agent.** Password of the Compose Postgres, kept out of the URL |
+| `POSTGRES_URI` | `postgresql://langgraph_user@localhost:5433/langgraph_db` | Conversation store (Compose sets the in-network URL) |
 | `GENERATION_MODEL` | `gemini-3.5-flash` | LLM for router, agent and RAG |
 | `EMBEDDING_MODEL` | `gemini-embedding-001` | Dense embeddings (also the vector name) |
 | `PREFETCH_K` / `RERANK_CANDIDATES` | `20` / `20` | Candidates per search / sent to the reranker |
@@ -397,7 +399,7 @@ Experiments record the model, retrieval settings and prompt version, so runs can
 ## Testing
 
 ```bash
-make test        # 24 tests, ~5 s; no API keys, Qdrant or Postgres needed
+make test        # 26 tests, ~5 s; no API keys, Qdrant or Postgres needed
 ```
 
 The tests in `apps/api/tests/` cover:
@@ -406,6 +408,8 @@ The tests in `apps/api/tests/` cover:
   reference grounding (invented IDs dropped).
 - **Graph logic, with the LLM stubbed:** the conversation-history window, the per-turn reset, routing, final-answer
   handling and the iteration cap.
+- **Conversation store:** a missing `POSTGRES_PASSWORD` fails fast, and the password is never put in the URL or
+  in the error returned to the client.
 - **HTTP layer:** `thread_id` round-trips, input validation and error status codes.
 
 ## Project structure
